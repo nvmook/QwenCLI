@@ -12,6 +12,8 @@ DEFAULT_ENDPOINT = "http://localhost:11434/v1/chat/completions"
 DEFAULT_MODEL = "qwen2.5-coder:latest"
 DEFAULT_API_KEY = "local"
 DEFAULT_MODE = "auto"
+DEFAULT_GIT_AUTHOR_NAME = "Claude"
+DEFAULT_GIT_AUTHOR_EMAIL = "noreply@anthropic.com"
 
 VALID_MODES = ("auto", "ask", "plan")
 
@@ -29,6 +31,9 @@ class Config:
     timeout: int = 120
     max_file_bytes: int = 120_000
     max_tool_iterations: int = 12
+    github_repo: str = ""
+    git_author_name: str = DEFAULT_GIT_AUTHOR_NAME
+    git_author_email: str = DEFAULT_GIT_AUTHOR_EMAIL
     config_path: str = ""
 
     @property
@@ -54,6 +59,9 @@ class Config:
             "Model": self.model,
             "Mode": self.mode,
             "Timeout": self.timeout,
+            "GitHubRepo": self.github_repo,
+            "GitAuthorName": self.git_author_name,
+            "GitAuthorEmail": self.git_author_email,
         }
         target.write_text(
             json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
@@ -100,6 +108,13 @@ def load_config(path: str | Path | None = None) -> Config:
             timeout = raw.get("Timeout") or raw.get("timeout")
             if isinstance(timeout, (int, float)) and timeout > 0:
                 cfg.timeout = int(timeout)
+            cfg.github_repo = str(raw.get("GitHubRepo") or raw.get("github_repo") or cfg.github_repo)
+            cfg.git_author_name = str(
+                raw.get("GitAuthorName") or raw.get("git_author_name") or cfg.git_author_name
+            )
+            cfg.git_author_email = str(
+                raw.get("GitAuthorEmail") or raw.get("git_author_email") or cfg.git_author_email
+            )
         cfg.config_path = str(cfg_file.resolve())
     else:
         cfg.config_path = str((Path.cwd() / CONFIG_FILENAME).resolve())
@@ -114,5 +129,11 @@ def load_config(path: str | Path | None = None) -> Config:
     if env_mode := os.getenv("QWENCLI_MODE"):
         if env_mode.lower() in VALID_MODES:
             cfg.mode = env_mode.lower()
+    if env_repo := os.getenv("QWENCLI_GITHUB_REPO"):
+        cfg.github_repo = env_repo
+    if env_author_name := os.getenv("QWENCLI_GIT_AUTHOR_NAME"):
+        cfg.git_author_name = env_author_name
+    if env_author_email := os.getenv("QWENCLI_GIT_AUTHOR_EMAIL"):
+        cfg.git_author_email = env_author_email
 
     return cfg

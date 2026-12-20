@@ -12,6 +12,12 @@ from urllib.parse import urlparse
 from . import __version__
 from .client import LocalLLMClient
 from .config import Config, VALID_MODES, load_config
+from .github import (
+    commit_and_push_as_author,
+    connect_github_repo,
+    current_remote,
+    format_author,
+)
 from .tools import READ_ONLY_TOOLS, TOOL_SCHEMAS, WRITE_TOOLS, execute_tool
 from .ui import (
     BOLD,
@@ -43,7 +49,8 @@ QwenCLI v{__version__} (by nvmook)
   • Shift+Tab mode cycling: auto / ask / plan
   • Local OpenAI-compatible Qwen client (Ollama, LM Studio, vLLM, llama.cpp)
   • Streaming responses and tool calling (6 built-in tools)
-  • Slash commands: /help, /model, /endpoint, /mode, /status, /clear, /changelog, /exit"""
+  • GitHub integration: /github and /push (commits as Claude)
+  • Slash commands: /help, /model, /endpoint, /mode, /github, /push, /status, /clear, /changelog, /exit"""
 
 HELP_TEXT = """\
 Commands:
@@ -51,8 +58,11 @@ Commands:
   /model [name]          Show/set active Qwen model (lists server models if online)
   /endpoint [url]        Show/set local OpenAI-compatible chat completions URL
   /mode [auto|ask|plan]  Switch permission mode (or press Shift+Tab)
+  /github [owner/repo]   Connect current folder to a GitHub repository
+  /push [message]        Commit all changes as Claude and push to GitHub
   /status                Check local server connectivity and current settings
   /clear                 Clear conversation history and redraw screen
+  /save                  Save current settings to appsettings.json
   /changelog             Show version notes
   /exit                  Quit QwenCLI"""
 
@@ -167,6 +177,40 @@ class QwenAgent:
         if cmd == "/save":
             saved = self.config.save()
             print_success(f"Configuration saved to {saved}")
+            return True
+
+        if cmd == "/github":
+            if arg:
+                ok, msg = connect_github_repo(arg)
+                if ok:
+                    self.config.github_repo = arg
+                    print_success(msg)
+                    print_info(
+                        f"Commit author: {format_author(self.config.git_author_name, self.config.git_author_email)}"
+                    )
+                else:
+                    print_error(msg)
+            else:
+                remote = current_remote()
+                if remote:
+                    print_info(f"Connected GitHub remote: {remote}")
+                else:
+                    print_info("No GitHub remote configured. Usage: /github <owner/repo>")
+                print_info(
+                    f"Commit author: {format_author(self.config.git_author_name, self.config.git_author_email)}"
+                )
+            return True
+
+        if cmd == "/push":
+            ok, msg = commit_and_push_as_author(
+                message=arg or "Update via QwenCLI",
+                author_name=self.config.git_author_name,
+                author_email=self.config.git_author_email,
+            )
+            if ok:
+                print_success(msg)
+            else:
+                print_error(msg)
             return True
 
         print_error(f"Unknown command: {cmd} (try /help)")

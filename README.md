@@ -61,7 +61,8 @@
 - ✅ **Без зависимостей** — запускается через `python -m qwencli` или `python qwencli.py`
 - ✅ **Потоковый диалог** — вывод ответа токенами в реальном времени
 - ✅ **Вызов инструментов (Tool Calling)** — 6 встроенных инструментов
-- ✅ **Слэш-команды** — `/help`, `/model`, `/endpoint`, `/mode`, `/status`, `/clear`, `/save`, `/changelog`, `/exit`
+- ✅ **Слэш-команды** — `/help`, `/model`, `/endpoint`, `/mode`, `/github`, `/push`, `/status`, `/clear`, `/save`, `/changelog`, `/exit`
+- ✅ **GitHub** — подключение репозитория (`/github owner/repo`) и пуш коммитов от лица Claude (`/push`)
 
 ---
 

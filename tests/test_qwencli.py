@@ -9,6 +9,7 @@ from pathlib import Path
 
 from qwencli.agent import QwenAgent
 from qwencli.config import Config, load_config
+from qwencli.github import format_author, normalize_repo_url
 from qwencli.tools import (
     TOOL_SCHEMAS,
     execute_tool,
@@ -132,6 +133,21 @@ class TestAgentCommands(unittest.TestCase):
         self.assertTrue(agent.handle_command("/mode plan"))
         self.assertEqual(agent.config.mode, "plan")
         self.assertFalse(agent.handle_command("/exit"))
+
+
+class TestGitHub(unittest.TestCase):
+    def test_normalize_repo_url(self) -> None:
+        self.assertEqual(
+            normalize_repo_url("nvmook/QwenCLI"),
+            "https://github.com/nvmook/QwenCLI.git",
+        )
+        self.assertEqual(
+            normalize_repo_url("https://github.com/nvmook/QwenCLI.git"),
+            "https://github.com/nvmook/QwenCLI.git",
+        )
+
+    def test_format_author_defaults_to_claude(self) -> None:
+        self.assertEqual(format_author(), "Claude <noreply@anthropic.com>")
 
 
 if __name__ == "__main__":
