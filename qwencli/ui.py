@@ -41,6 +41,67 @@ MASCOT_LINES = (
     "  ▘▘ ▝▝  ",
 )
 
+# Exact Claude Code pulsing starburst spinner (ping-pong with brief holds)
+SPINNER_FRAMES = ("·", "·", "✢", "✳", "∗", "✻", "✽", "✽", "✻", "∗", "✳", "✢")
+
+# Shimmer palette: terracotta/orange base -> warm near-white highlight
+SHIMMER_BASE_RGB = (217, 119, 87)       # #D97757
+SHIMMER_PEAK_RGB = (255, 238, 226)      # #FFEEE2
+
+# Classic Claude Code-style playful thinking verbs
+THINKING_VERBS = (
+    "Accomplishing",
+    "Actualizing",
+    "Architecting",
+    "Baking",
+    "Brewing",
+    "Calculating",
+    "Cerebrating",
+    "Churning",
+    "Coalescing",
+    "Cogitating",
+    "Combobulating",
+    "Composing",
+    "Computing",
+    "Concocting",
+    "Considering",
+    "Contemplating",
+    "Cooking",
+    "Crafting",
+    "Crunching",
+    "Deliberating",
+    "Determining",
+    "Discombobulating",
+    "Finagling",
+    "Flibbertigibbeting",
+    "Forging",
+    "Generating",
+    "Hatching",
+    "Hullaballooing",
+    "Ideating",
+    "Inferring",
+    "Manifesting",
+    "Marinating",
+    "Mulling",
+    "Musing",
+    "Noodling",
+    "Overthinking",
+    "Percolating",
+    "Pondering",
+    "Processing",
+    "Reticulating",
+    "Ruminating",
+    "Sautéing",
+    "Simmering",
+    "Spelunking",
+    "Stewing",
+    "Synthesizing",
+    "Thinking",
+    "Transmuting",
+    "Vibing",
+    "Working",
+)
+
 
 def enable_ansi() -> bool:
     """Enable ANSI/VT100 escape sequences on Windows consoles."""
@@ -129,6 +190,106 @@ def render_status_bar(
     if gap < 2:
         return left
     return f"{left}{' ' * gap}{right}"
+
+
+def render_shimmer_text(
+    text: str,
+    phase: float,
+    base_rgb: tuple[int, int, int] = SHIMMER_BASE_RGB,
+    peak_rgb: tuple[int, int, int] = SHIMMER_PEAK_RGB,
+    wave_width: float = 3.2,
+) -> str:
+    """Color each character with a moving orange -> near-white shimmer gradient."""
+    import math
+
+    out: list[str] = []
+    for idx, ch in enumerate(text):
+        dist = abs(idx - phase)
+        # Smooth Gaussian highlight sweeping across the phrase
+        intensity = math.exp(-(dist * dist) / (2.0 * wave_width * wave_width))
+        r = int(base_rgb[0] + (peak_rgb[0] - base_rgb[0]) * intensity)
+        g = int(base_rgb[1] + (peak_rgb[1] - base_rgb[1]) * intensity)
+        b = int(base_rgb[2] + (peak_rgb[2] - base_rgb[2]) * intensity)
+        out.append(f"\x1b[38;2;{r};{g};{b}m{ch}")
+    out.append(RESET)
+    return "".join(out)
+
+
+def pick_thinking_verb(rng: object | None = None) -> str:
+    import random
+
+    chooser = rng if rng is not None else random
+    return chooser.choice(THINKING_VERBS)  # type: ignore[attr-defined]
+
+
+class ThinkingSpinner:
+    """Animated Claude Code-style starburst spinner with moving orange shimmer."""
+
+    def __init__(self, verb: str | None = None, enabled: bool | None = None) -> None:
+        self.verb = verb or pick_thinking_verb()
+        self.enabled = sys.stdout.isatty() if enabled is None else enabled
+        self._stop_event = None
+        self._thread = None
+        self._start_time = 0.0
+        self._stopped = False
+
+    def render_frame(self, tick: int, elapsed: float = 0.0) -> str:
+        """Render a single spinner frame (also convenient for unit tests)."""
+        star_idx = (tick // 2) % len(SPINNER_FRAMES)
+        star = SPINNER_FRAMES[star_idx]
+        label = f"{self.verb}…"
+        span = len(label) + 6
+        phase = (tick * 0.45) % span - 3.0
+        shimmer = render_shimmer_text(label, phase)
+        timer = f" {FG_GRAY}({int(elapsed)}s){RESET}" if elapsed >= 1.0 else ""
+        return f"{FG_CORAL}{star}{RESET} {shimmer}{timer}"
+
+    def start(self) -> None:
+        import threading
+        import time
+
+        if self._thread is not None:
+            return
+        self._start_time = time.monotonic()
+        self._stopped = False
+        if not self.enabled:
+            return
+        self._stop_event = threading.Event()
+
+        def _loop() -> None:
+            tick = 0
+            while self._stop_event is not None and not self._stop_event.is_set():
+                elapsed = time.monotonic() - self._start_time
+                frame = self.render_frame(tick, elapsed)
+                sys.stdout.write(f"\r\x1b[2K{frame}")
+                sys.stdout.flush()
+                tick += 1
+                self._stop_event.wait(0.055)
+
+        self._thread = threading.Thread(target=_loop, daemon=True)
+        self._thread.start()
+
+    def stop(self, print_summary: bool = False) -> float:
+        import time
+
+        if self._stopped:
+            return 0.0
+        self._stopped = True
+        elapsed = time.monotonic() - self._start_time if self._start_time else 0.0
+        if self._stop_event is not None:
+            self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=0.5)
+            self._thread = None
+        if self.enabled:
+            sys.stdout.write("\r\x1b[2K")
+            if print_summary:
+                secs = max(1, int(round(elapsed)))
+                sys.stdout.write(
+                    f"{FG_CORAL}✻{RESET} {FG_GRAY}{self.verb} for {secs}s{RESET}\n"
+                )
+            sys.stdout.flush()
+        return elapsed
 
 
 def print_banner(model: str, cwd: str | None = None) -> None:

@@ -26,6 +26,7 @@ from .tools import READ_ONLY_TOOLS, TOOL_SCHEMAS, WRITE_TOOLS, execute_tool
 from .ui import (
     FG_CORAL,
     RESET,
+    ThinkingSpinner,
     clear_screen,
     enable_ansi,
     print_banner,
@@ -50,15 +51,15 @@ QwenCLI v{__version__} (by nvmook)
   • Claude Code-inspired terminal UI with mascot, rules, and live status bar
   • Direct Hugging Face backend for official Qwen models (no Ollama required)
   • Shift+Tab mode cycling: auto / ask / plan
-  • Streaming generation and native <tool_call> parsing (6 built-in tools)
+  • Streaming generation with Claude Code starburst spinner & orange shimmer
+  • Native <tool_call> parsing (6 built-in tools)
   • GitHub integration: /github and /push (commits as Claude)
-  • Slash commands: /help, /model, /download, /device, /mode, /github, /push, /status, /clear, /save, /changelog, /exit"""
+  • Slash commands: /help, /model, /device, /mode, /github, /push, /status, /clear, /save, /changelog, /exit"""
 
 HELP_TEXT = """\
 Commands:
   /help                  Show this help message
-  /model [repo_id]       Show/switch official Hugging Face Qwen model
-  /download [repo_id]    Download official Qwen model directly from Hugging Face
+  /model [repo_id]       Select and download official Hugging Face Qwen models
   /device [auto|cpu|cuda|mps]  Show/set inference device
   /mode [auto|ask|plan]  Switch permission mode (or press Shift+Tab)
   /github [owner/repo]   Connect current folder to a GitHub repository
@@ -97,7 +98,7 @@ class QwenAgent:
         ]
         self.history: list[str] = []
         self.ready = False
-        self.status_label = "Not downloaded · run /download"
+        self.status_label = "Not downloaded · run /model"
 
     def refresh_status(self) -> None:
         self.ready, self.status_label = self.backend.status()
@@ -155,35 +156,60 @@ class QwenAgent:
             return True
 
         if cmd == "/model":
-            if arg:
-                self.config.model = arg
-                self.backend.model_id = arg
+            cached = set(list_cached_qwen_models(self.config.cache_dir))
+
+            def _select_and_download(target: str) -> None:
+                self.config.model = target
+                self.backend.model_id = target
                 self.backend.unload()
                 self.refresh_status()
-                print_success(f"Model set to: {self.config.model} ({self.status_label})")
-            else:
-                cached = set(list_cached_qwen_models(self.config.cache_dir))
-                print_info(f"Active model: {self.config.model} ({self.status_label})")
-                print_info("Official Hugging Face Qwen models:")
-                for item in OFFICIAL_QWEN_MODELS:
-                    mid = item["id"]
-                    mark = "*" if mid == self.config.model else " "
-                    tag = " [cached]" if mid in cached else ""
-                    print(f"  {mark} {mid}{tag} — {item['desc']}")
-                print_info("Run /download <repo_id> to download directly from Hugging Face.")
-            return True
+                if target in cached:
+                    print_success(f"Model set to: {target} [cached]")
+                    return
+                print_info(f"Model set to: {target} — downloading from Hugging Face Hub...")
+                ok, msg = self.backend.download_model(target)
+                self.refresh_status()
+                if ok:
+                    print_success(msg)
+                else:
+                    print_error(msg)
 
-        if cmd in ("/download", "/pull"):
-            target = arg or self.config.model
-            self.config.model = target
-            self.backend.model_id = target
-            print_info(f"Downloading {target} from Hugging Face Hub...")
-            ok, msg = self.backend.download_model(target)
-            self.refresh_status()
-            if ok:
-                print_success(msg)
+            if arg:
+                if arg.isdigit():
+                    idx = int(arg) - 1
+                    if 0 <= idx < len(OFFICIAL_QWEN_MODELS):
+                        _select_and_download(OFFICIAL_QWEN_MODELS[idx]["id"])
+                    else:
+                        print_error(f"Invalid model index: {arg} (1–{len(OFFICIAL_QWEN_MODELS)})")
+                else:
+                    _select_and_download(arg)
+                return True
+
+            print_info(f"Active model: {self.config.model} ({self.status_label})")
+            print_info("Official Hugging Face Qwen models:")
+            for i, item in enumerate(OFFICIAL_QWEN_MODELS, start=1):
+                mid = item["id"]
+                mark = "*" if mid == self.config.model else " "
+                tag = " [cached]" if mid in cached else ""
+                print(f"  {mark} {i}. {mid}{tag} — {item['desc']}")
+            if sys.stdin.isatty():
+                try:
+                    choice = input(
+                        "Select number or repo id to switch/download (Enter to cancel): "
+                    ).strip()
+                except (EOFError, KeyboardInterrupt):
+                    return True
+                if choice:
+                    if choice.isdigit():
+                        idx = int(choice) - 1
+                        if 0 <= idx < len(OFFICIAL_QWEN_MODELS):
+                            _select_and_download(OFFICIAL_QWEN_MODELS[idx]["id"])
+                        else:
+                            print_error(f"Invalid model index: {choice}")
+                    else:
+                        _select_and_download(choice)
             else:
-                print_error(msg)
+                print_info("Use /model <number or repo_id> to switch and download from Hugging Face.")
             return True
 
         if cmd == "/status":
@@ -270,20 +296,27 @@ class QwenAgent:
 
         for _ in range(self.config.max_tool_iterations):
             started_stream = False
+            spinner = ThinkingSpinner()
+            spinner.start()
 
             def _on_token(token: str) -> None:
                 nonlocal started_stream
                 if not started_stream:
-                    sys.stdout.write(f"\n{FG_CORAL}●{RESET} ")
+                    spinner.stop(print_summary=True)
+                    sys.stdout.write(f"{FG_CORAL}●{RESET} ")
                     started_stream = True
                 sys.stdout.write(token)
                 sys.stdout.flush()
 
-            response = self.backend.generate_stream(
-                messages=self.messages,
-                tools=self._active_tools(),
-                on_token=_on_token,
-            )
+            try:
+                response = self.backend.generate_stream(
+                    messages=self.messages,
+                    tools=self._active_tools(),
+                    on_token=_on_token,
+                )
+            finally:
+                if not started_stream:
+                    spinner.stop(print_summary=False)
 
             if started_stream:
                 sys.stdout.write("\n")
@@ -292,7 +325,7 @@ class QwenAgent:
             if response.error:
                 self.refresh_status()
                 print_error(response.error)
-                print_info("Tip: install HF deps or run /download to fetch an official Qwen model.")
+                print_info("Tip: run /model to choose and download an official Qwen model.")
                 return
 
             self.refresh_status()

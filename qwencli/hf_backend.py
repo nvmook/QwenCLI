@@ -218,8 +218,8 @@ class HuggingFaceQwenBackend:
             return True, "HF cached"
         ok, _ = hf_dependencies_available()
         if not ok:
-            return False, "HF deps missing · run /download"
-        return False, "Not downloaded · run /download"
+            return False, "HF deps missing · run /model"
+        return False, "Not downloaded · run /model"
 
     def unload(self) -> None:
         self._model = None

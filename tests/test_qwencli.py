@@ -26,7 +26,11 @@ from qwencli.tools import (
 )
 from qwencli.ui import (
     ANSI_RE,
+    SPINNER_FRAMES,
+    THINKING_VERBS,
+    ThinkingSpinner,
     render_header,
+    render_shimmer_text,
     render_status_bar,
     rule_line,
 )
@@ -140,15 +144,31 @@ class TestUI(unittest.TestCase):
 
     def test_status_bar_offline_and_ready(self) -> None:
         offline = _strip_ansi(
-            render_status_bar("auto", False, "Not downloaded · run /download", width=80)
+            render_status_bar("auto", False, "Not downloaded · run /model", width=80)
         )
         self.assertIn("auto mode on", offline)
         self.assertIn("shift+tab to cycle", offline)
-        self.assertIn("Not downloaded · run /download", offline)
+        self.assertIn("Not downloaded · run /model", offline)
 
         online = _strip_ansi(render_status_bar("plan", True, "HF cuda", width=80))
         self.assertIn("plan mode on", online)
         self.assertIn("HF cuda", online)
+
+    def test_spinner_frames_and_shimmer_gradient(self) -> None:
+        for ch in ("·", "✢", "✳", "∗", "✻", "✽"):
+            self.assertIn(ch, SPINNER_FRAMES)
+        self.assertGreaterEqual(len(THINKING_VERBS), 20)
+
+        frame0 = render_shimmer_text("Thinking…", phase=0.0)
+        frame5 = render_shimmer_text("Thinking…", phase=5.0)
+        self.assertEqual(_strip_ansi(frame0), "Thinking…")
+        self.assertNotEqual(frame0, frame5)
+        self.assertIn("\x1b[38;2;", frame0)
+
+        spinner = ThinkingSpinner(verb="Combobulating", enabled=False)
+        rendered = _strip_ansi(spinner.render_frame(tick=10, elapsed=3.2))
+        self.assertIn("Combobulating…", rendered)
+        self.assertIn("(3s)", rendered)
 
     def test_rule_line_width(self) -> None:
         self.assertEqual(len(_strip_ansi(rule_line(50))), 50)

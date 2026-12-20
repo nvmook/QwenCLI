@@ -47,7 +47,7 @@
 ────────────────────────────────────────────────────────────────────────────
 > 
 ────────────────────────────────────────────────────────────────────────────
- ▸▸ auto mode on (shift+tab to cycle)        Not downloaded · run /download
+ ▸▸ auto mode on (shift+tab to cycle)           Not downloaded · run /model
 ```
 
 ---
@@ -63,7 +63,8 @@
 - ✅ **Независим от Ollama** — работает напрямую с официальными весами Qwen с Hugging Face
 - ✅ **Нативный Tool Calling** — разбор `<tool_call>` блоков прямо из ответа модели
 - ✅ **Потоковый диалог** — вывод ответа токенами в реальном времени (`TextIteratorStreamer`)
-- ✅ **Слэш-команды** — `/help`, `/model`, `/download`, `/device`, `/mode`, `/github`, `/push`, `/status`, `/clear`, `/save`, `/changelog`, `/exit`
+- ✅ **Анимация размышления Claude Code** — пульсирующая звёздочка (`· ✢ ✳ ∗ ✻ ✽`), случайные фразы и бегущий градиент оранжевый → белый
+- ✅ **Слэш-команды** — `/help`, `/model`, `/device`, `/mode`, `/github`, `/push`, `/status`, `/clear`, `/save`, `/changelog`, `/exit`
 
 ---
 
