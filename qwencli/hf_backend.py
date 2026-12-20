@@ -1,13 +1,23 @@
-"""Direct Hugging Face backend for official Qwen models (no Ollama required)."""
+"""Unified model backend: Hugging Face Qwen, local disk folder, or localhost server."""
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
+import urllib.error
+import urllib.request
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+
+# Silence noisy Windows symlink warnings and multi-bar HF/transformers logs globally
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+os.environ.setdefault("HF_HUB_VERBOSITY", "error")
+os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 DEFAULT_HF_MODEL = "Qwen/Qwen2.5-Coder-3B-Instruct"
 
@@ -15,35 +25,35 @@ DEFAULT_HF_MODEL = "Qwen/Qwen2.5-Coder-3B-Instruct"
 OFFICIAL_QWEN_MODELS: tuple[dict[str, str], ...] = (
     {
         "id": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
-        "desc": "Lightest coder model (~3 GB VRAM/RAM)",
+        "desc": "Lightest coder model (~2-3 GB)",
     },
     {
         "id": "Qwen/Qwen2.5-Coder-3B-Instruct",
-        "desc": "Balanced coder model for laptops (~6 GB)",
+        "desc": "Balanced coder model (~4-6 GB)",
     },
     {
         "id": "Qwen/Qwen2.5-Coder-7B-Instruct",
-        "desc": "Strong coder model (~14 GB)",
+        "desc": "Strong coder model (~8-14 GB)",
     },
     {
         "id": "Qwen/Qwen2.5-Coder-14B-Instruct",
-        "desc": "High-accuracy coder model (~28 GB)",
+        "desc": "High-accuracy coder model (~16-28 GB)",
     },
     {
         "id": "Qwen/Qwen2.5-3B-Instruct",
-        "desc": "General-purpose Qwen 2.5 (~6 GB)",
+        "desc": "General-purpose Qwen 2.5 (~4-6 GB)",
     },
     {
         "id": "Qwen/Qwen2.5-7B-Instruct",
-        "desc": "General-purpose Qwen 2.5 (~14 GB)",
+        "desc": "General-purpose Qwen 2.5 (~8-14 GB)",
     },
     {
         "id": "Qwen/Qwen3-4B",
-        "desc": "Official Qwen 3 4B (~8 GB)",
+        "desc": "Official Qwen 3 4B (~5-8 GB)",
     },
     {
         "id": "Qwen/Qwen3-8B",
-        "desc": "Official Qwen 3 8B (~16 GB)",
+        "desc": "Official Qwen 3 8B (~9-16 GB)",
     },
 )
 
@@ -63,6 +73,29 @@ class GenerationResponse:
     content: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     error: str | None = None
+
+
+def is_local_path_model(model_id: str) -> bool:
+    """Return True if model_id points to an existing local directory on disk."""
+    if not model_id:
+        return False
+    p = Path(model_id).expanduser()
+    return p.is_dir()
+
+
+def is_localhost_url(model_id: str) -> bool:
+    """Return True if model_id is an HTTP(S) endpoint URL (e.g. localhost server)."""
+    return model_id.strip().startswith(("http://", "https://"))
+
+
+def normalize_chat_endpoint(url: str) -> str:
+    """Normalize a localhost base URL into /v1/chat/completions."""
+    clean = url.strip().rstrip("/")
+    if clean.endswith("/chat/completions"):
+        return clean
+    if clean.endswith("/v1"):
+        return f"{clean}/chat/completions"
+    return f"{clean}/v1/chat/completions"
 
 
 def hf_dependencies_available() -> tuple[bool, list[str]]:
@@ -90,7 +123,6 @@ def list_cached_qwen_models(custom_cache_dir: str = "") -> list[str]:
     found: list[str] = []
     for entry in sorted(cache.iterdir()):
         if entry.is_dir() and entry.name.startswith("models--Qwen--"):
-            # models--Qwen--Qwen2.5-Coder-3B-Instruct -> Qwen/Qwen2.5-Coder-3B-Instruct
             parts = entry.name.split("--", 2)
             if len(parts) == 3:
                 found.append(f"{parts[1]}/{parts[2]}")
@@ -180,8 +212,45 @@ def _normalize_messages(
     return normalized
 
 
+def _format_size(num_bytes: int) -> str:
+    if num_bytes >= 1_000_000_000:
+        return f"{num_bytes / 1_000_000_000:.2f} GB"
+    if num_bytes >= 1_000_000:
+        return f"{num_bytes / 1_000_000:.1f} MB"
+    return f"{num_bytes / 1_000:.0f} KB"
+
+
+def _render_single_bar(done: int, total: int, width: int = 34) -> str:
+    import sys
+
+    if total > 0:
+        frac = min(1.0, max(0.0, done / total))
+        filled = int(round(frac * width))
+        bar = "█" * filled + "░" * (width - filled)
+        pct = int(round(frac * 100))
+        return f"\x1b[38;2;217;119;87m{bar}\x1b[0m {pct:3d}%  {_format_size(done)} / {_format_size(total)}"
+    bar = "░" * width
+    return f"\x1b[38;2;217;119;87m{bar}\x1b[0m  {_format_size(done)}"
+
+
+def _check_cuda_compat(torch_mod: Any) -> tuple[bool, str]:
+    """Check if the installed PyTorch supports the local NVIDIA GPU compute capability."""
+    if not torch_mod.cuda.is_available():
+        return False, "cpu"
+    try:
+        major, minor = torch_mod.cuda.get_device_capability(0)
+        cap = f"sm_{major}{minor}"
+        arch_list = getattr(torch_mod.cuda, "get_arch_list", lambda: [])()
+        if arch_list and cap not in arch_list:
+            gpu_name = torch_mod.cuda.get_device_name(0)
+            return False, f"{gpu_name} ({cap}) not supported by this PyTorch — falling back to CPU (run /setup for cu128)"
+        return True, "cuda"
+    except Exception:
+        return True, "cuda"
+
+
 class HuggingFaceQwenBackend:
-    """Downloads and runs official Qwen models directly from Hugging Face."""
+    """Runs official HF Qwen models, local disk model folders, or localhost endpoints."""
 
     def __init__(
         self,
@@ -211,6 +280,10 @@ class HuggingFaceQwenBackend:
 
     def status(self) -> tuple[bool, str]:
         """Return (ready, short_label) for the terminal status bar."""
+        if is_localhost_url(self.model_id):
+            return True, "Localhost API"
+        if is_local_path_model(self.model_id):
+            return (True, f"Local {self.runtime_device}") if self.is_loaded else (True, "Local disk")
         if self.is_loaded:
             return True, f"HF {self.runtime_device}"
         cached = list_cached_qwen_models(self.cache_dir)
@@ -228,29 +301,98 @@ class HuggingFaceQwenBackend:
         self._runtime_device = ""
 
     def download_model(self, model_id: str | None = None) -> tuple[bool, str]:
-        """Download an official Qwen repo from Hugging Face Hub into local cache."""
+        """Download an official Qwen repo with a single clean progress bar (no warning spam)."""
+        import sys
+        import time
+
         target = model_id or self.model_id
+        if is_local_path_model(target):
+            return True, f"Using local model folder: {target}"
+        if is_localhost_url(target):
+            return True, f"Using localhost endpoint: {normalize_chat_endpoint(target)}"
+
         ok, missing = hf_dependencies_available()
         if not ok:
             return (
                 False,
                 "Missing packages: "
                 + ", ".join(missing)
-                + ". Install with: pip install torch transformers huggingface_hub accelerate",
+                + ". Run /setup to install automatically.",
             )
-        from huggingface_hub import snapshot_download
 
-        kwargs: dict[str, Any] = {"repo_id": target}
-        if self.cache_dir:
-            kwargs["cache_dir"] = self.cache_dir
+        # Suppress all HF symlink warnings, token warnings, and multi-line tqdm bars
+        os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+        os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+
+        from huggingface_hub import HfApi, snapshot_download
+
+        total_bytes = 0
         try:
-            local_path = snapshot_download(**kwargs)
-            return True, f"Downloaded {target} -> {local_path}"
-        except Exception as exc:
-            return False, f"Hugging Face download failed for {target}: {exc}"
+            info = HfApi().model_info(target, files_metadata=True)
+            total_bytes = sum(
+                int(getattr(s, "size", 0) or 0) for s in (info.siblings or [])
+            )
+        except Exception:
+            total_bytes = 0
+
+        cache_root = hf_cache_dir(self.cache_dir)
+        repo_folder = cache_root / f"models--{target.replace('/', '--')}"
+
+        def _dir_size(path: Path) -> int:
+            if not path.exists():
+                return 0
+            total = 0
+            for root, _, files in os.walk(path):
+                for fname in files:
+                    try:
+                        total += os.path.getsize(os.path.join(root, fname))
+                    except OSError:
+                        pass
+            return total
+
+        done_event = threading.Event()
+        result_holder: dict[str, Any] = {"path": "", "error": ""}
+
+        def _downloader() -> None:
+            kwargs: dict[str, Any] = {"repo_id": target}
+            if self.cache_dir:
+                kwargs["cache_dir"] = self.cache_dir
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    result_holder["path"] = snapshot_download(**kwargs)
+            except Exception as exc:
+                result_holder["error"] = str(exc)
+            finally:
+                done_event.set()
+
+        thread = threading.Thread(target=_downloader, daemon=True)
+        thread.start()
+
+        while not done_event.is_set():
+            current = _dir_size(repo_folder)
+            bar = _render_single_bar(current, total_bytes)
+            sys.stdout.write(f"\r\x1b[2K  {bar}")
+            sys.stdout.flush()
+            time.sleep(0.25)
+
+        thread.join()
+
+        if result_holder["error"]:
+            sys.stdout.write("\r\x1b[2K")
+            sys.stdout.flush()
+            return False, f"Download failed: {result_holder['error']}"
+
+        final_bytes = total_bytes or _dir_size(repo_folder)
+        sys.stdout.write(f"\r\x1b[2K  {_render_single_bar(final_bytes, final_bytes)}\n")
+        sys.stdout.flush()
+        return True, f"Ready: {target}"
 
     def load(self) -> tuple[bool, str]:
-        """Load tokenizer and model weights into memory from Hugging Face cache/hub."""
+        """Load tokenizer and model weights cleanly (no triton/warning crashes on Windows)."""
+        if is_localhost_url(self.model_id):
+            return True, f"Using localhost endpoint: {normalize_chat_endpoint(self.model_id)}"
+
         if self.is_loaded:
             return True, f"Model already loaded: {self.model_id} ({self._runtime_device})"
 
@@ -260,45 +402,154 @@ class HuggingFaceQwenBackend:
                 False,
                 "Missing packages: "
                 + ", ".join(missing)
-                + ". Install with: pip install torch transformers huggingface_hub accelerate",
+                + ". Run /setup to install automatically.",
             )
 
-        import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer
+        os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+        os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+        os.environ["TRANSFORMERS_VERBOSITY"] = "error"
 
-        if self.device == "auto":
-            if torch.cuda.is_available():
-                target_device = "cuda"
-                dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-            elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-                target_device = "mps"
-                dtype = torch.float16
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import torch
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+            from transformers.utils import logging as hf_logging
+
+            hf_logging.set_verbosity_error()
+            if hasattr(hf_logging, "disable_progress_bar"):
+                hf_logging.disable_progress_bar()
+
+            target_device = "cpu"
+            dtype = torch.float32
+            note = ""
+
+            if self.device == "auto":
+                cuda_ok, cuda_info = _check_cuda_compat(torch)
+                if cuda_ok:
+                    target_device = "cuda"
+                    dtype = (
+                        torch.bfloat16
+                        if torch.cuda.is_bf16_supported()
+                        else torch.float16
+                    )
+                elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+                    target_device = "mps"
+                    dtype = torch.float16
+                else:
+                    target_device = "cpu"
+                    dtype = torch.float32
+                    if cuda_info != "cpu":
+                        note = f" ({cuda_info})"
             else:
-                target_device = "cpu"
-                dtype = torch.float32
-        else:
-            target_device = self.device
-            dtype = torch.float16 if target_device != "cpu" else torch.float32
+                target_device = self.device
+                dtype = torch.float16 if target_device != "cpu" else torch.float32
 
-        cache_kwargs: dict[str, Any] = {}
-        if self.cache_dir:
-            cache_kwargs["cache_dir"] = self.cache_dir
+            cache_kwargs: dict[str, Any] = {}
+            if self.cache_dir and not is_local_path_model(self.model_id):
+                cache_kwargs["cache_dir"] = self.cache_dir
 
+            try:
+                self._tokenizer = AutoTokenizer.from_pretrained(
+                    self.model_id,
+                    local_files_only=is_local_path_model(self.model_id),
+                    **cache_kwargs,
+                )
+                model_kwargs: dict[str, Any] = {
+                    "dtype": dtype,
+                    "low_cpu_mem_usage": True,
+                    "use_safetensors": True,
+                    "attn_implementation": "eager",
+                    **cache_kwargs,
+                }
+                if target_device == "cuda":
+                    model_kwargs["device_map"] = "auto"
+
+                try:
+                    self._model = AutoModelForCausalLM.from_pretrained(
+                        self.model_id,
+                        **model_kwargs,
+                    )
+                except TypeError:
+                    # Compatibility fallback for older transformers versions
+                    model_kwargs.pop("dtype", None)
+                    model_kwargs["torch_dtype"] = dtype
+                    self._model = AutoModelForCausalLM.from_pretrained(
+                        self.model_id,
+                        **model_kwargs,
+                    )
+                except Exception as exc:
+                    # Fallback if a model ships .bin weights instead of .safetensors or hits triton
+                    if "safetensors" in str(exc).lower() or "triton" in str(exc).lower():
+                        model_kwargs.pop("use_safetensors", None)
+                        model_kwargs["attn_implementation"] = "eager"
+                        self._model = AutoModelForCausalLM.from_pretrained(
+                            self.model_id,
+                            **model_kwargs,
+                        )
+                    else:
+                        raise
+
+                if target_device != "cuda":
+                    self._model = self._model.to(target_device)
+                self._model.eval()
+                self._loaded_model_id = self.model_id
+                self._runtime_device = target_device
+                return True, f"Loaded {self.model_id} on {target_device}{note}"
+            except Exception as exc:
+                self.unload()
+                return False, f"Failed to load {self.model_id}: {exc}"
+
+    def _generate_localhost(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        on_token: Callable[[str], None] | None = None,
+    ) -> GenerationResponse:
+        """Stream from a user-provided localhost OpenAI-compatible server."""
+        endpoint = normalize_chat_endpoint(self.model_id)
+        payload: dict[str, Any] = {
+            "messages": messages,
+            "stream": True,
+            "temperature": self.temperature,
+            "max_tokens": self.max_new_tokens,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        chunks: list[str] = []
         try:
-            self._tokenizer = AutoTokenizer.from_pretrained(self.model_id, **cache_kwargs)
-            model_kwargs: dict[str, Any] = {"torch_dtype": dtype, **cache_kwargs}
-            if target_device == "cuda":
-                model_kwargs["device_map"] = "auto"
-            self._model = AutoModelForCausalLM.from_pretrained(self.model_id, **model_kwargs)
-            if target_device != "cuda":
-                self._model = self._model.to(target_device)
-            self._model.eval()
-            self._loaded_model_id = self.model_id
-            self._runtime_device = target_device
-            return True, f"Loaded {self.model_id} on {target_device}"
-        except Exception as exc:
-            self.unload()
-            return False, f"Failed to load {self.model_id}: {exc}"
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    piece = (choices[0].get("delta") or {}).get("content")
+                    if piece:
+                        chunks.append(piece)
+                        if on_token is not None:
+                            on_token(piece)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            return GenerationResponse(error=f"Localhost request failed ({endpoint}): {exc}")
+
+        cleaned, tool_calls = parse_tool_calls("".join(chunks))
+        return GenerationResponse(content=cleaned, tool_calls=tool_calls)
 
     def generate_stream(
         self,
@@ -306,7 +557,10 @@ class HuggingFaceQwenBackend:
         tools: list[dict[str, Any]] | None = None,
         on_token: Callable[[str], None] | None = None,
     ) -> GenerationResponse:
-        """Generate a streamed reply locally using transformers + TextIteratorStreamer."""
+        """Generate a streamed reply locally or via user-configured localhost URL."""
+        if is_localhost_url(self.model_id):
+            return self._generate_localhost(messages, tools=tools, on_token=on_token)
+
         if not self.is_loaded:
             ok, msg = self.load()
             if not ok:
@@ -342,8 +596,10 @@ class HuggingFaceQwenBackend:
 
         def _worker() -> None:
             try:
-                with torch.no_grad():
-                    self._model.generate(**gen_kwargs)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    with torch.no_grad():
+                        self._model.generate(**gen_kwargs)
             except Exception as exc:
                 error_holder.append(str(exc))
 

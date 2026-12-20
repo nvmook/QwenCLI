@@ -13,6 +13,9 @@ from qwencli.github import format_author, normalize_repo_url
 from qwencli.hf_backend import (
     DEFAULT_HF_MODEL,
     OFFICIAL_QWEN_MODELS,
+    is_local_path_model,
+    is_localhost_url,
+    normalize_chat_endpoint,
     parse_tool_calls,
 )
 from qwencli.installer import (
@@ -34,6 +37,7 @@ from qwencli.ui import (
     SPINNER_FRAMES,
     THINKING_VERBS,
     ThinkingSpinner,
+    classify_task_activity,
     filter_commands,
     render_command_menu,
     render_header,
@@ -98,6 +102,20 @@ class TestHuggingFaceBackend(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0].name, "list_directory")
         self.assertEqual(calls[0].arguments, {"path": "."})
+
+    def test_local_path_and_localhost_helpers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(is_local_path_model(tmp))
+        self.assertFalse(is_local_path_model("Qwen/Qwen2.5-Coder-3B-Instruct"))
+        self.assertTrue(is_localhost_url("http://localhost:11434"))
+        self.assertEqual(
+            normalize_chat_endpoint("http://localhost:11434"),
+            "http://localhost:11434/v1/chat/completions",
+        )
+        self.assertEqual(
+            normalize_chat_endpoint("http://127.0.0.1:1234/v1"),
+            "http://127.0.0.1:1234/v1/chat/completions",
+        )
 
 
 class TestTools(unittest.TestCase):
@@ -177,6 +195,13 @@ class TestUI(unittest.TestCase):
         self.assertIn("Combobulating…", rendered)
         self.assertIn("(3s)", rendered)
 
+        self.assertEqual(classify_task_activity("привет"), "")
+        self.assertEqual(classify_task_activity("почини баг в main.py"), "Debugging")
+        busy = _strip_ansi(
+            ThinkingSpinner(verb="Baking", activity="Debugging", enabled=False).render_frame(2)
+        )
+        self.assertIn("Baking · Debugging…", busy)
+
     def test_rule_line_width(self) -> None:
         self.assertEqual(len(_strip_ansi(rule_line(50))), 50)
 
@@ -238,12 +263,12 @@ class TestInstaller(unittest.TestCase):
         self.assertIn("CPU mode", empty.summary)
 
     def test_build_install_commands_cuda_vs_cpu(self) -> None:
-        cuda_cmds = build_install_commands(GpuInfo(has_nvidia=True, name="RTX 4090"))
-        self.assertTrue(any("cu124" in " ".join(c) for c in cuda_cmds))
+        cuda_cmds = build_install_commands(GpuInfo(has_nvidia=True, name="RTX 5050"))
+        self.assertTrue(any("cu128" in " ".join(c) for c in cuda_cmds))
         self.assertTrue(any("transformers" in " ".join(c) for c in cuda_cmds))
 
         cpu_cmds = build_install_commands(GpuInfo(has_nvidia=False))
-        self.assertFalse(any("cu124" in " ".join(c) for c in cpu_cmds))
+        self.assertFalse(any("cu128" in " ".join(c) for c in cpu_cmds))
         self.assertTrue(any("transformers" in " ".join(c) for c in cpu_cmds))
 
 

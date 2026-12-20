@@ -7,7 +7,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 
-PYTORCH_CUDA_INDEX = "https://download.pytorch.org/whl/cu124"
+PYTORCH_CUDA_INDEX = "https://download.pytorch.org/whl/cu128"
 HF_PACKAGES = ("transformers", "huggingface_hub", "accelerate")
 
 
@@ -111,7 +111,7 @@ def install_dependencies(
     """Detect NVIDIA GPU, ask for consent, and install torch + Hugging Face deps."""
     gpu = detect_nvidia_gpu()
     print(f"GPU detection: {gpu.summary}")
-    target = "PyTorch CUDA (cu124)" if gpu.has_nvidia else "PyTorch (CPU)"
+    target = "PyTorch CUDA (cu128)" if gpu.has_nvidia else "PyTorch (CPU)"
     pkgs = ", ".join((target, *HF_PACKAGES))
 
     if not auto_yes:

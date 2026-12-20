@@ -66,11 +66,12 @@ python -m qwencli --setup
 
 - **Python 3.10+** (проверить: `python --version`)
 - **Git** (для клонирования и команд `/github`, `/push`)
-- **Оперативная / видеопамять** для выбранной модели Qwen:
-  - `Qwen/Qwen2.5-Coder-1.5B-Instruct` — ~3 ГБ
-  - `Qwen/Qwen2.5-Coder-3B-Instruct` — ~6 ГБ (по умолчанию)
-  - `Qwen/Qwen2.5-Coder-7B-Instruct` — ~14 ГБ
-  - `Qwen/Qwen2.5-Coder-14B-Instruct` — ~28 ГБ
+- **Память (RAM или VRAM)** — можно запускать даже на обычном ноутбуке:
+  - `Qwen/Qwen2.5-Coder-1.5B-Instruct` — ~2–3 ГБ (подходит почти для любого ПК)
+  - `Qwen/Qwen2.5-Coder-3B-Instruct` — ~4–6 ГБ (по умолчанию)
+  - `Qwen/Qwen2.5-Coder-7B-Instruct` — ~8–14 ГБ
+  - `Qwen/Qwen2.5-Coder-14B-Instruct` — ~16–28 ГБ
+- **NVIDIA GPU (необязательно)**: установщик автоматически выбирает **PyTorch CUDA 12.8 (`cu128`)**, поддерживающий в том числе RTX 50xx (`sm_120`). Без GPU работает на CPU.
 
 ### 1. Клонирование репозитория
 
@@ -130,7 +131,11 @@ qwencli
 /model
 ```
 
-Появится нумерованный список официальных моделей `Qwen/*`. Введите номер модели или любой `repo_id` (например, `Qwen/Qwen2.5-Coder-3B-Instruct`) — если модели ещё нет в кэше `~/.cache/huggingface/hub`, она скачается автоматически.
+Появится нумерованный список официальных моделей `Qwen/*`. Введите номер модели или любой `repo_id` (например, `Qwen/Qwen2.5-Coder-3B-Instruct`) — если модели ещё нет в кэше `~/.cache/huggingface/hub`, она скачается с **одной чистой шкалой прогресса**.
+
+Также `/model` поддерживает свои модели:
+- **С диска**: `/model C:\models\my-qwen` (папка с файлами модели)
+- **С localhost**: `/model http://localhost:11434` или `/model http://127.0.0.1:1234/v1/chat/completions`
 
 Можно сразу указать при запуске:
 

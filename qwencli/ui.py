@@ -223,11 +223,43 @@ def pick_thinking_verb(rng: object | None = None) -> str:
     return chooser.choice(THINKING_VERBS)  # type: ignore[attr-defined]
 
 
+_COMPLEX_TASK_PATTERNS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("debug", "bug", "error", "fix", "crash", "traceback", "ошибк", "баг", "исправ", "почин"), "Debugging"),
+    (("refactor", "clean", "optimize", "rewrite", "рефактор", "оптимиз", "улучш"), "Refactoring"),
+    (("search", "find", "grep", "where", "найди", "поиск", "где"), "Searching workspace"),
+    (("test", "pytest", "unittest", "тест", "проверь"), "Running checks"),
+    (("create", "write", "build", "implement", "add", "создай", "напиши", "добав", "реализ"), "Writing code"),
+    (("analyze", "explain", "review", "read", "проанализ", "объясн", "разбер", "прочитай"), "Analyzing"),
+    (("git", "commit", "push", "github", "коммит", "пуш"), "Updating repository"),
+)
+
+
+def classify_task_activity(prompt: str) -> str:
+    """Return a short activity hint only for complex/coding tasks, else empty string."""
+    lowered = prompt.strip().lower()
+    if len(lowered) < 18 and not any(
+        kw in lowered for kws, _ in _COMPLEX_TASK_PATTERNS for kw in kws
+    ):
+        return ""
+    for keywords, label in _COMPLEX_TASK_PATTERNS:
+        if any(kw in lowered for kw in keywords):
+            return label
+    if len(lowered) >= 90:
+        return "Reasoning"
+    return ""
+
+
 class ThinkingSpinner:
     """Animated Claude Code-style starburst spinner with moving orange shimmer."""
 
-    def __init__(self, verb: str | None = None, enabled: bool | None = None) -> None:
+    def __init__(
+        self,
+        verb: str | None = None,
+        activity: str = "",
+        enabled: bool | None = None,
+    ) -> None:
         self.verb = verb or pick_thinking_verb()
+        self.activity = activity.strip()
         self.enabled = sys.stdout.isatty() if enabled is None else enabled
         self._stop_event = None
         self._thread = None
@@ -238,7 +270,10 @@ class ThinkingSpinner:
         """Render a single spinner frame (also convenient for unit tests)."""
         star_idx = (tick // 2) % len(SPINNER_FRAMES)
         star = SPINNER_FRAMES[star_idx]
-        label = f"{self.verb}…"
+        if self.activity:
+            label = f"{self.verb} · {self.activity}…"
+        else:
+            label = f"{self.verb}…"
         span = len(label) + 6
         phase = (tick * 0.45) % span - 3.0
         shimmer = render_shimmer_text(label, phase)
@@ -375,6 +410,13 @@ def render_command_menu(
     return lines
 
 
+def term_height(default: int = 24) -> int:
+    try:
+        return max(10, shutil.get_terminal_size((80, default)).lines)
+    except OSError:
+        return default
+
+
 def read_prompt_box(
     mode: str,
     connected: bool,
@@ -382,14 +424,22 @@ def read_prompt_box(
     on_cycle_mode: Callable[[], str],
     history: list[str] | None = None,
     commands: list[tuple[str, str]] | None = None,
+    pin_bottom: bool = False,
 ) -> str | None:
     """Draw the Claude Code-style prompt box and read one user line.
 
-    Returns None on EOF / Ctrl+D. Supports Shift+Tab to cycle mode and a live
-    slash-command dropdown menu matching the Claude Code screenshot on Windows TTY.
+    When `pin_bottom=True` (after the first message), anchors the prompt box
+    neatly at the bottom of the terminal instead of recreating boxes mid-screen.
     """
     w = term_width()
-    print(rule_line(w))
+    if pin_bottom and sys.stdout.isatty() and os.name == "nt":
+        rows = term_height()
+        # Reserve 4 rows at bottom: top rule, prompt line, bottom rule, status bar
+        top_row = max(1, rows - 3)
+        sys.stdout.write(f"\x1b[{top_row};1H\x1b[2K{rule_line(w)}\n")
+        sys.stdout.flush()
+    else:
+        print(rule_line(w))
 
     # Non-interactive fallback (pipes / redirected stdin / non-Windows simple mode)
     if not sys.stdin.isatty() or os.name != "nt":

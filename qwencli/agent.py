@@ -20,6 +20,8 @@ from .hf_backend import (
     OFFICIAL_QWEN_MODELS,
     HuggingFaceQwenBackend,
     hf_dependencies_available,
+    is_local_path_model,
+    is_localhost_url,
     list_cached_qwen_models,
 )
 from .installer import detect_nvidia_gpu, install_dependencies, prompt_yes_no
@@ -28,6 +30,7 @@ from .ui import (
     FG_CORAL,
     RESET,
     ThinkingSpinner,
+    classify_task_activity,
     clear_screen,
     enable_ansi,
     print_banner,
@@ -105,6 +108,7 @@ class QwenAgent:
         self.history: list[str] = []
         self.ready = False
         self.status_label = "Not downloaded · run /model"
+        self.has_chatted = False
 
     def refresh_status(self) -> None:
         self.ready, self.status_label = self.backend.status()
@@ -169,6 +173,12 @@ class QwenAgent:
                 self.backend.model_id = target
                 self.backend.unload()
                 self.refresh_status()
+                if is_localhost_url(target):
+                    print_success(f"Connected to localhost server: {target}")
+                    return
+                if is_local_path_model(target):
+                    print_success(f"Model set to local folder: {target}")
+                    return
                 if target in cached:
                     print_success(f"Model set to: {target} [cached]")
                     return
@@ -180,7 +190,7 @@ class QwenAgent:
                         print_error(inst_msg)
                         return
                     print_success(inst_msg)
-                print_info(f"Model set to: {target} — downloading from Hugging Face Hub...")
+                print_info(f"Downloading {target} from Hugging Face...")
                 ok, msg = self.backend.download_model(target)
                 self.refresh_status()
                 if ok:
@@ -206,10 +216,13 @@ class QwenAgent:
                 mark = "*" if mid == self.config.model else " "
                 tag = " [cached]" if mid in cached else ""
                 print(f"  {mark} {i}. {mid}{tag} — {item['desc']}")
+            print_info(
+                "Or enter a local folder path (C:\\models\\qwen) or localhost URL (http://localhost:11434)."
+            )
             if sys.stdin.isatty():
                 try:
                     choice = input(
-                        "Select number or repo id to switch/download (Enter to cancel): "
+                        "Select number, repo id, folder path, or URL (Enter to cancel): "
                     ).strip()
                 except (EOFError, KeyboardInterrupt):
                     return True
@@ -223,7 +236,7 @@ class QwenAgent:
                     else:
                         _select_and_download(choice)
             else:
-                print_info("Use /model <number or repo_id> to switch and download from Hugging Face.")
+                print_info("Use /model <number | repo_id | path | http://localhost:PORT>.")
             return True
 
         if cmd == "/status":
@@ -317,11 +330,14 @@ class QwenAgent:
         return TOOL_SCHEMAS
 
     def ask_llm(self, user_input: str) -> None:
+        self.has_chatted = True
         self.messages.append({"role": "user", "content": user_input})
+        base_activity = classify_task_activity(user_input)
 
-        for _ in range(self.config.max_tool_iterations):
+        for iteration in range(self.config.max_tool_iterations):
             started_stream = False
-            spinner = ThinkingSpinner()
+            activity = base_activity if iteration == 0 else "Processing tool output"
+            spinner = ThinkingSpinner(activity=activity)
             spinner.start()
 
             def _on_token(token: str) -> None:
@@ -432,6 +448,7 @@ class QwenAgent:
                     on_cycle_mode=self.cycle_mode,
                     history=self.history,
                     commands=SLASH_COMMANDS,
+                    pin_bottom=self.has_chatted,
                 )
             except KeyboardInterrupt:
                 print_info("\n(Ctrl+C pressed — type /exit to quit)")
