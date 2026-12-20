@@ -29,6 +29,8 @@ from qwencli.ui import (
     SPINNER_FRAMES,
     THINKING_VERBS,
     ThinkingSpinner,
+    filter_commands,
+    render_command_menu,
     render_header,
     render_shimmer_text,
     render_status_bar,
@@ -172,6 +174,23 @@ class TestUI(unittest.TestCase):
 
     def test_rule_line_width(self) -> None:
         self.assertEqual(len(_strip_ansi(rule_line(50))), 50)
+
+    def test_command_picker_filter_and_render(self) -> None:
+        cmds = [
+            ("/changelog", "View release notes"),
+            ("/clear", "Clear context"),
+            ("/mode", "Switch mode"),
+            ("/model", "Select and download model"),
+        ]
+        filtered = filter_commands("/m", cmds)
+        self.assertEqual([c for c, _ in filtered], ["/mode", "/model"])
+        self.assertEqual(filter_commands("hello", cmds), [])
+        self.assertEqual(filter_commands("/model qwen", cmds), [])
+
+        menu_lines = render_command_menu(cmds, selected_idx=1, max_visible=2, width=60)
+        plain = [_strip_ansi(line) for line in menu_lines]
+        self.assertTrue(plain[1].startswith("> /clear"))
+        self.assertIn("↓ 2 more", plain[-1])
 
 
 class TestAgentCommands(unittest.TestCase):

@@ -25,6 +25,7 @@ FG_AMBER = "\x1b[38;2;235;175;65m"     # auto mode indicator
 FG_CYAN = "\x1b[38;2;86;194;214m"      # ask mode indicator
 FG_GREEN = "\x1b[38;2;110;201;123m"    # plan mode / connected indicator
 FG_RED = "\x1b[38;2;235;95;110m"       # offline / error indicator
+FG_SELECT = "\x1b[38;2;154;168;255m"   # active slash-command highlight (#9AA8FF)
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -322,16 +323,70 @@ def print_success(message: str) -> None:
     print(f"{FG_GREEN}✓ {message}{RESET}")
 
 
+def filter_commands(
+    text: str,
+    commands: list[tuple[str, str]],
+) -> list[tuple[str, str]]:
+    """Filter slash commands matching the typed prefix (case-insensitive)."""
+    stripped = text.strip()
+    if not stripped.startswith("/") or " " in stripped:
+        return []
+    prefix = stripped.lower()
+    return [(cmd, desc) for cmd, desc in commands if cmd.lower().startswith(prefix)]
+
+
+def render_command_menu(
+    matches: list[tuple[str, str]],
+    selected_idx: int = 0,
+    max_visible: int = 10,
+    width: int | None = None,
+) -> list[str]:
+    """Render the Claude Code-style slash command picker rows."""
+    if not matches:
+        return []
+    w = width or term_width()
+    idx = max(0, min(selected_idx, len(matches) - 1))
+
+    # Scroll window keeping selected_idx visible
+    if idx >= max_visible:
+        start = idx - max_visible + 1
+    else:
+        start = 0
+    visible = matches[start : start + max_visible]
+    hidden_below = len(matches) - (start + len(visible))
+
+    col_width = max(len(c) for c, _ in matches) + 4
+    col_width = max(col_width, 16)
+    desc_max = max(10, w - col_width - 5)
+
+    lines: list[str] = []
+    for offset, (cmd, desc) in enumerate(visible):
+        actual_idx = start + offset
+        short_desc = desc[:desc_max]
+        padded_cmd = cmd.ljust(col_width)
+        if actual_idx == idx:
+            lines.append(f"{FG_SELECT}> {padded_cmd}{short_desc}{RESET}")
+        else:
+            lines.append(f"  {FG_GRAY}{padded_cmd}{short_desc}{RESET}")
+
+    if hidden_below > 0:
+        lines.append(f"  {FG_GRAY}↓ {hidden_below} more{RESET}")
+
+    return lines
+
+
 def read_prompt_box(
     mode: str,
     connected: bool,
     endpoint_label: str,
     on_cycle_mode: Callable[[], str],
     history: list[str] | None = None,
+    commands: list[tuple[str, str]] | None = None,
 ) -> str | None:
     """Draw the Claude Code-style prompt box and read one user line.
 
-    Returns None on EOF / Ctrl+D. Supports Shift+Tab to cycle mode on Windows TTY.
+    Returns None on EOF / Ctrl+D. Supports Shift+Tab to cycle mode and a live
+    slash-command dropdown menu matching the Claude Code screenshot on Windows TTY.
     """
     w = term_width()
     print(rule_line(w))
@@ -351,94 +406,169 @@ def read_prompt_box(
 
     buf: list[str] = []
     hist = history if history is not None else []
+    cmd_list = commands or []
     hist_idx = len(hist)
     current_mode = mode
+    menu_idx = 0
+    rendered_menu_lines = 0
 
-    # Print prompt line, bottom rule, and status bar (cursor sits on prompt line)
-    sys.stdout.write(f"{BOLD}{FG_WHITE}> {RESET}\n")
-    sys.stdout.write(rule_line(w) + "\n")
-    sys.stdout.write(render_status_bar(current_mode, connected, endpoint_label, w))
-    # Move cursor back up 2 lines to right after "> "
-    sys.stdout.write("\x1b[2A\r\x1b[2C")
-    sys.stdout.flush()
+    def _current_matches() -> list[tuple[str, str]]:
+        return filter_commands("".join(buf), cmd_list)
 
-    def _redraw_line() -> None:
+    def _write_below(show_menu: bool = True) -> None:
+        nonlocal rendered_menu_lines, menu_idx
+        text = "".join(buf)
+        matches = _current_matches() if show_menu else []
+        if matches:
+            menu_idx = max(0, min(menu_idx, len(matches) - 1))
+            menu_lines = render_command_menu(matches, menu_idx, width=term_width())
+        else:
+            menu_idx = 0
+            menu_lines = []
+
+        # Clear previously rendered area below the prompt line
+        prev_total = rendered_menu_lines + 1  # bottom rule + menu/status
+        # Move to start of line directly below prompt (the bottom rule)
+        out: list[str] = ["\x1b[1B\r"]
+        new_lines = [rule_line(term_width())]
+        if menu_lines:
+            new_lines.extend(menu_lines)
+        else:
+            new_lines.append(render_status_bar(current_mode, connected, endpoint_label, term_width()))
+
+        for line in new_lines:
+            out.append(f"\x1b[2K{line}\n")
+
+        # Erase any leftover lines from a taller previous menu
+        extra = prev_total - len(new_lines)
+        for _ in range(max(0, extra)):
+            out.append("\x1b[2K\n")
+
+        total_down = len(new_lines) + max(0, extra)
+        rendered_menu_lines = len(new_lines)
+        # Move cursor back up to the prompt line right after "> <text>"
+        out.append(f"\x1b[{total_down + 1}A\r\x1b[{2 + len(text)}C")
+        sys.stdout.write("".join(out))
+        sys.stdout.flush()
+
+    def _clear_below_and_finish() -> None:
+        nonlocal rendered_menu_lines
+        out: list[str] = ["\x1b[1B\r"]
+        # Keep the bottom rule, clear menu/status below it
+        out.append(f"\x1b[2K{rule_line(term_width())}\n")
+        for _ in range(max(0, rendered_menu_lines - 1)):
+            out.append("\x1b[2K\n")
+        if rendered_menu_lines > 1:
+            out.append(f"\x1b[{rendered_menu_lines - 1}A")
+        rendered_menu_lines = 0
+        sys.stdout.write("".join(out))
+        sys.stdout.flush()
+
+    def _redraw_prompt_and_below() -> None:
         text = "".join(buf)
         sys.stdout.write(f"\r\x1b[2K{BOLD}{FG_WHITE}> {RESET}{text}")
         sys.stdout.flush()
+        _write_below(show_menu=True)
 
-    def _redraw_status() -> None:
-        bar = render_status_bar(current_mode, connected, endpoint_label, term_width())
-        text = "".join(buf)
-        # Save pos, move down 2 lines, redraw status, move back up 2 lines & restore col
-        sys.stdout.write(f"\x1b[2B\r\x1b[2K{bar}\x1b[2A\r\x1b[{2 + len(text)}C")
-        sys.stdout.flush()
+    # Initial draw: prompt line + bottom rule + status bar
+    sys.stdout.write(f"{BOLD}{FG_WHITE}> {RESET}")
+    sys.stdout.flush()
+    _write_below(show_menu=False)
 
     while True:
         ch = msvcrt.getwch()
 
         # Ctrl+C
         if ch == "\x03":
-            sys.stdout.write("\x1b[2B\n")
-            sys.stdout.flush()
+            _clear_below_and_finish()
             raise KeyboardInterrupt
 
         # Ctrl+D
         if ch == "\x04":
-            sys.stdout.write("\x1b[2B\n")
-            sys.stdout.flush()
+            _clear_below_and_finish()
             return None
 
         # Enter
         if ch in ("\r", "\n"):
-            sys.stdout.write("\x1b[2B\n")
-            sys.stdout.flush()
+            matches = _current_matches()
+            if matches and "".join(buf).strip() != matches[menu_idx][0]:
+                # Accept highlighted command immediately when user pressed Enter in picker
+                chosen = matches[menu_idx][0]
+                buf = list(chosen)
+                sys.stdout.write(f"\r\x1b[2K{BOLD}{FG_WHITE}> {RESET}{chosen}")
+                sys.stdout.flush()
+            _clear_below_and_finish()
             result = "".join(buf)
             if result.strip() and (not hist or hist[-1] != result):
                 hist.append(result)
             return result
 
+        # Tab: autocomplete highlighted slash command
+        if ch == "\t":
+            matches = _current_matches()
+            if matches:
+                chosen = matches[menu_idx][0]
+                buf = list(chosen + " ")
+                _redraw_prompt_and_below()
+            continue
+
         # Backspace
         if ch == "\x08":
             if buf:
                 buf.pop()
-                _redraw_line()
+                menu_idx = 0
+                _redraw_prompt_and_below()
             continue
 
-        # Shift+Tab (ESC [ Z)
+        # Escape / Shift+Tab (ESC [ Z)
         if ch == "\x1b":
-            # Read potential escape sequence without blocking forever
             seq = ""
             while msvcrt.kbhit():
                 seq += msvcrt.getwch()
             if seq == "[Z":
                 current_mode = on_cycle_mode()
-                _redraw_status()
+                _write_below(show_menu=True)
+            elif not seq and _current_matches():
+                # Plain Esc dismisses the menu by showing status bar
+                _write_below(show_menu=False)
             continue
 
         # Special keys prefix (arrows, Shift+Tab on some Windows terminals)
         if ch in ("\x00", "\xe0"):
             key = msvcrt.getwch()
+            matches = _current_matches()
             if key == "H":  # Up arrow
-                if hist and hist_idx > 0:
+                if matches:
+                    menu_idx = (menu_idx - 1) % len(matches)
+                    _write_below(show_menu=True)
+                elif hist and hist_idx > 0:
                     hist_idx -= 1
                     buf = list(hist[hist_idx])
-                    _redraw_line()
+                    _redraw_prompt_and_below()
             elif key == "P":  # Down arrow
-                if hist_idx < len(hist) - 1:
+                if matches:
+                    menu_idx = (menu_idx + 1) % len(matches)
+                    _write_below(show_menu=True)
+                elif hist_idx < len(hist) - 1:
                     hist_idx += 1
                     buf = list(hist[hist_idx])
+                    _redraw_prompt_and_below()
                 else:
                     hist_idx = len(hist)
                     buf = []
-                _redraw_line()
+                    _redraw_prompt_and_below()
             elif key == "\x0f":  # Shift+Tab scancode 0x0F
                 current_mode = on_cycle_mode()
-                _redraw_status()
+                _write_below(show_menu=True)
             continue
 
         # Regular printable character
         if ch.isprintable():
             buf.append(ch)
+            menu_idx = 0
             sys.stdout.write(ch)
             sys.stdout.flush()
+            if "".join(buf).startswith("/"):
+                _write_below(show_menu=True)
+            elif rendered_menu_lines > 2:
+                _write_below(show_menu=False)

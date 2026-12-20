@@ -23,8 +23,10 @@
 
 | Возможность | Описание |
 |------|------|
-| 🤗 **Прямой Hugging Face** | Загрузка и локальный запуск официальных моделей `Qwen/*` через `transformers` + `huggingface_hub` |
-| 🎨 **Дизайн Claude Code** | Маскот, шапка с моделью и путём, рамка ввода и живая строка статуса |
+| 🤗 **Прямой Hugging Face** | Выбор, загрузка и локальный запуск официальных моделей `Qwen/*` через `/model` |
+| 🎨 **Дизайн Claude Code** | Маскот, шапка с моделью и путём, рамка ввода, живая строка статуса |
+| ✨ **Анимация размышления** | Пульсирующая звёздочка (`· ✢ ✳ ∗ ✻ ✽`), случайные фразы и бегущий градиент оранжевый → белый |
+| 📋 **Выбор команд (`/`)** | Выпадающий список слэш-команд с фильтрацией, навигацией стрелками и автодополнением `Tab` |
 | 🔀 **Режимы работы** | Переключение `auto` / `ask` / `plan` по `Shift+Tab` |
 | 🔧 **Выполнение команд** | Кроссплатформенный запуск команд в терминале (`run_command`) |
 | 📄 **Чтение файлов** | Умное чтение кода и конфигов с автоопределением кодировки (`read_file`) |
@@ -34,7 +36,132 @@
 
 ---
 
+## 🚀 Полная инструкция по установке
+
+### Требования
+
+- **Python 3.10+** (проверить: `python --version`)
+- **Git** (для клонирования и команд `/github`, `/push`)
+- **Оперативная / видеопамять** для выбранной модели Qwen:
+  - `Qwen/Qwen2.5-Coder-1.5B-Instruct` — ~3 ГБ
+  - `Qwen/Qwen2.5-Coder-3B-Instruct` — ~6 ГБ (по умолчанию)
+  - `Qwen/Qwen2.5-Coder-7B-Instruct` — ~14 ГБ
+  - `Qwen/Qwen2.5-Coder-14B-Instruct` — ~28 ГБ
+
+### 1. Клонирование репозитория
+
+```powershell
+git clone https://github.com/nvmook/QwenCLI.git
+cd QwenCLI
+```
+
+### 2. Создание виртуального окружения (рекомендуется)
+
+```powershell
+# Windows (PowerShell)
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+```bash
+# Linux / macOS
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+### 3. Установка зависимостей
+
+Для работы с официальными моделями Qwen напрямую с Hugging Face установите опциональные зависимости (`torch`, `transformers`, `huggingface_hub`, `accelerate`):
+
+```powershell
+# Стандартная установка (CPU или системный PyTorch)
+pip install -e ".[hf]"
+```
+
+Если у вас видеокарта **NVIDIA (CUDA)** — сначала поставьте PyTorch с поддержкой CUDA с [pytorch.org](https://pytorch.org/get-started/locally/), затем:
+
+```powershell
+pip install -e ".[hf]"
+```
+
+*(Если хотите только посмотреть интерфейс без скачивания весов — `pip install -e .` или прямой запуск без установки тоже работают.)*
+
+### 4. Запуск QwenCLI
+
+```powershell
+python -m qwencli
+```
+
+или (если ставили через `pip install -e .`):
+
+```powershell
+qwencli
+```
+
+### 5. Выбор и загрузка модели Qwen с Hugging Face
+
+Внутри QwenCLI введите:
+
+```
+/model
+```
+
+Появится нумерованный список официальных моделей `Qwen/*`. Введите номер модели или любой `repo_id` (например, `Qwen/Qwen2.5-Coder-3B-Instruct`) — если модели ещё нет в кэше `~/.cache/huggingface/hub`, она скачается автоматически.
+
+Можно сразу указать при запуске:
+
+```powershell
+python -m qwencli --model Qwen/Qwen2.5-Coder-1.5B-Instruct --device auto
+```
+
+### 6. Конфигурация (необязательно)
+
+Скопируйте шаблон и отредактируйте под себя:
+
+```powershell
+copy appsettings.example.json appsettings.json
+```
+
+```json
+{
+  "Model": "Qwen/Qwen2.5-Coder-3B-Instruct",
+  "Device": "auto",
+  "CacheDir": "",
+  "MaxNewTokens": 1024,
+  "Temperature": 0.2,
+  "Mode": "auto",
+  "GitHubRepo": "",
+  "GitAuthorName": "Claude",
+  "GitAuthorEmail": "noreply@anthropic.com"
+}
+```
+
+Переменные окружения (имеют приоритет над `appsettings.json`):
+
+| Переменная | Описание |
+|------|------|
+| `QWENCLI_MODEL` | ID модели на Hugging Face (например `Qwen/Qwen3-4B`) |
+| `QWENCLI_DEVICE` | Устройство инференса: `auto`, `cpu`, `cuda`, `mps` |
+| `QWENCLI_CACHE_DIR` | Своя папка для кэша весов Hugging Face |
+| `QWENCLI_MODE` | Начальный режим прав: `auto`, `ask`, `plan` |
+| `QWENCLI_GITHUB_REPO` | Репозиторий GitHub (`owner/repo`) |
+| `QWENCLI_GIT_AUTHOR_NAME` | Имя автора коммитов (по умолчанию `Claude`) |
+| `QWENCLI_GIT_AUTHOR_EMAIL` | Email автора коммитов (по умолчанию `noreply@anthropic.com`) |
+
+### 7. Подключение к GitHub и пуш от лица Claude
+
+```
+/github owner/repo
+/push описание коммита
+```
+
+*(Для пуша по HTTPS убедитесь, что настроена авторизация Git, например `gh auth login`.)*
+
+---
+
 ## 🖥️ Превью интерфейса
+
+### Главный экран
 
 ```
  ▐▛███▜▌   QwenCLI v1.5.0
@@ -50,6 +177,25 @@
  ▸▸ auto mode on (shift+tab to cycle)           Not downloaded · run /model
 ```
 
+### Меню выбора команд (при вводе `/`)
+
+```
+────────────────────────────────────────────────────────────────────────────
+> /
+────────────────────────────────────────────────────────────────────────────
+> /changelog      View release notes
+  /clear          Start a new session with empty context
+  /device         Show or set inference device (auto/cpu/cuda/mps)
+  /exit           Exit QwenCLI
+  /github         Connect current folder to a GitHub repository
+  /help           Show help and available commands
+  /mode           Switch permission mode (auto/ask/plan)
+  /model          Select and download official Hugging Face Qwen models
+  /push           Commit all changes as Claude and push to GitHub
+  /save           Save current settings to appsettings.json
+  ↓ 1 more
+```
+
 ---
 
 ## 🔬 Стек технологий
@@ -57,14 +203,6 @@
 - **Язык**: Python 3.10+
 - **Инференс и модели**: `torch`, `transformers`, `huggingface_hub`, `accelerate` (официальные `Qwen/*`)
 - **UI**: ANSI / Truecolor терминальный интерфейс в стиле Claude Code
-
-### Особенности
-
-- ✅ **Независим от Ollama** — работает напрямую с официальными весами Qwen с Hugging Face
-- ✅ **Нативный Tool Calling** — разбор `<tool_call>` блоков прямо из ответа модели
-- ✅ **Потоковый диалог** — вывод ответа токенами в реальном времени (`TextIteratorStreamer`)
-- ✅ **Анимация размышления Claude Code** — пульсирующая звёздочка (`· ✢ ✳ ∗ ✻ ✽`), случайные фразы и бегущий градиент оранжевый → белый
-- ✅ **Слэш-команды** — `/help`, `/model`, `/device`, `/mode`, `/github`, `/push`, `/status`, `/clear`, `/save`, `/changelog`, `/exit`
 
 ---
 

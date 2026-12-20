@@ -56,19 +56,23 @@ QwenCLI v{__version__} (by nvmook)
   • GitHub integration: /github and /push (commits as Claude)
   • Slash commands: /help, /model, /device, /mode, /github, /push, /status, /clear, /save, /changelog, /exit"""
 
-HELP_TEXT = """\
-Commands:
-  /help                  Show this help message
-  /model [repo_id]       Select and download official Hugging Face Qwen models
-  /device [auto|cpu|cuda|mps]  Show/set inference device
-  /mode [auto|ask|plan]  Switch permission mode (or press Shift+Tab)
-  /github [owner/repo]   Connect current folder to a GitHub repository
-  /push [message]        Commit all changes as Claude and push to GitHub
-  /status                Check model cache, HF dependencies, and settings
-  /clear                 Clear conversation history and redraw screen
-  /save                  Save current settings to appsettings.json
-  /changelog             Show version notes
-  /exit                  Quit QwenCLI"""
+SLASH_COMMANDS: list[tuple[str, str]] = [
+    ("/changelog", "View release notes"),
+    ("/clear", "Start a new session with empty context"),
+    ("/device", "Show or set inference device (auto/cpu/cuda/mps)"),
+    ("/exit", "Exit QwenCLI"),
+    ("/github", "Connect current folder to a GitHub repository"),
+    ("/help", "Show help and available commands"),
+    ("/mode", "Switch permission mode (auto/ask/plan)"),
+    ("/model", "Select and download official Hugging Face Qwen models"),
+    ("/push", "Commit all changes as Claude and push to GitHub"),
+    ("/save", "Save current settings to appsettings.json"),
+    ("/status", "Check model cache, HF dependencies, and settings"),
+]
+
+HELP_TEXT = "Commands:\n" + "\n".join(
+    f"  {cmd:<14} {desc}" for cmd, desc in SLASH_COMMANDS
+)
 
 
 def _summarize_args(name: str, args: dict[str, Any]) -> str:
@@ -392,6 +396,7 @@ class QwenAgent:
                     endpoint_label=self.status_label,
                     on_cycle_mode=self.cycle_mode,
                     history=self.history,
+                    commands=SLASH_COMMANDS,
                 )
             except KeyboardInterrupt:
                 print_info("\n(Ctrl+C pressed — type /exit to quit)")
