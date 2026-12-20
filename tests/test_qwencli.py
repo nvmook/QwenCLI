@@ -1,4 +1,4 @@
-"""Unit tests for QwenCLI."""
+"""Unit tests for QwenCLI (Hugging Face direct mode)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,11 @@ from pathlib import Path
 from qwencli.agent import QwenAgent
 from qwencli.config import Config, load_config
 from qwencli.github import format_author, normalize_repo_url
+from qwencli.hf_backend import (
+    DEFAULT_HF_MODEL,
+    OFFICIAL_QWEN_MODELS,
+    parse_tool_calls,
+)
 from qwencli.tools import (
     TOOL_SCHEMAS,
     execute_tool,
@@ -32,36 +37,56 @@ def _strip_ansi(text: str) -> str:
 
 
 class TestConfig(unittest.TestCase):
-    def test_defaults_and_urls(self) -> None:
+    def test_defaults_use_official_hf_qwen(self) -> None:
         cfg = Config()
-        self.assertEqual(cfg.base_url, "http://localhost:11434")
-        self.assertEqual(cfg.models_url, "http://localhost:11434/v1/models")
+        self.assertTrue(cfg.model.startswith("Qwen/"))
+        self.assertEqual(cfg.model, DEFAULT_HF_MODEL)
+        self.assertEqual(cfg.device, "auto")
 
     def test_save_and_load_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "appsettings.json"
             cfg = Config(
-                endpoint="http://127.0.0.1:1234/v1/chat/completions",
-                model="qwen2.5-coder:7b",
+                model="Qwen/Qwen2.5-Coder-7B-Instruct",
+                device="cuda",
                 mode="ask",
+                git_author_name="Claude",
             )
             cfg.save(path)
             loaded = load_config(path)
-            self.assertEqual(loaded.endpoint, cfg.endpoint)
-            self.assertEqual(loaded.model, cfg.model)
+            self.assertEqual(loaded.model, "Qwen/Qwen2.5-Coder-7B-Instruct")
+            self.assertEqual(loaded.device, "cuda")
             self.assertEqual(loaded.mode, "ask")
 
     def test_env_override(self) -> None:
         old = os.environ.get("QWENCLI_MODEL")
         try:
-            os.environ["QWENCLI_MODEL"] = "qwen3:8b"
+            os.environ["QWENCLI_MODEL"] = "Qwen/Qwen3-4B"
             cfg = load_config()
-            self.assertEqual(cfg.model, "qwen3:8b")
+            self.assertEqual(cfg.model, "Qwen/Qwen3-4B")
         finally:
             if old is None:
                 os.environ.pop("QWENCLI_MODEL", None)
             else:
                 os.environ["QWENCLI_MODEL"] = old
+
+
+class TestHuggingFaceBackend(unittest.TestCase):
+    def test_catalog_is_official_qwen(self) -> None:
+        self.assertGreaterEqual(len(OFFICIAL_QWEN_MODELS), 4)
+        for item in OFFICIAL_QWEN_MODELS:
+            self.assertTrue(item["id"].startswith("Qwen/"))
+
+    def test_parse_tool_calls(self) -> None:
+        raw = (
+            "Checking files...\n"
+            '<tool_call>{"name": "list_directory", "arguments": {"path": "."}}</tool_call>'
+        )
+        cleaned, calls = parse_tool_calls(raw)
+        self.assertEqual(cleaned, "Checking files...")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].name, "list_directory")
+        self.assertEqual(calls[0].arguments, {"path": "."})
 
 
 class TestTools(unittest.TestCase):
@@ -103,22 +128,27 @@ class TestTools(unittest.TestCase):
 
 class TestUI(unittest.TestCase):
     def test_header_contains_expected_info(self) -> None:
-        plain = _strip_ansi(render_header(model="qwen2.5-coder:latest", cwd="C:\\work"))
+        plain = _strip_ansi(
+            render_header(model="Qwen/Qwen2.5-Coder-3B-Instruct", cwd="C:\\work")
+        )
         self.assertIn("QwenCLI", plain)
-        self.assertIn("qwen2.5-coder:latest", plain)
+        self.assertIn("Qwen/Qwen2.5-Coder-3B-Instruct", plain)
+        self.assertIn("Hugging Face Direct", plain)
         self.assertIn("C:\\work", plain)
         self.assertIn("/changelog", plain)
         self.assertIn("/help", plain)
 
-    def test_status_bar_offline_and_connected(self) -> None:
-        offline = _strip_ansi(render_status_bar("auto", False, "localhost:11434", width=80))
+    def test_status_bar_offline_and_ready(self) -> None:
+        offline = _strip_ansi(
+            render_status_bar("auto", False, "Not downloaded · run /download", width=80)
+        )
         self.assertIn("auto mode on", offline)
         self.assertIn("shift+tab to cycle", offline)
-        self.assertIn("Offline · run /model", offline)
+        self.assertIn("Not downloaded · run /download", offline)
 
-        online = _strip_ansi(render_status_bar("plan", True, "localhost:11434", width=80))
+        online = _strip_ansi(render_status_bar("plan", True, "HF cuda", width=80))
         self.assertIn("plan mode on", online)
-        self.assertIn("Connected · localhost:11434", online)
+        self.assertIn("HF cuda", online)
 
     def test_rule_line_width(self) -> None:
         self.assertEqual(len(_strip_ansi(rule_line(50))), 50)

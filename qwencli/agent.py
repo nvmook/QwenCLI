@@ -1,4 +1,4 @@
-"""Main agent loop, slash commands, and tool dispatch."""
+"""Main agent loop, slash commands, and tool dispatch (Hugging Face direct mode)."""
 
 from __future__ import annotations
 
@@ -7,10 +7,8 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from . import __version__
-from .client import LocalLLMClient
 from .config import Config, VALID_MODES, load_config
 from .github import (
     commit_and_push_as_author,
@@ -18,12 +16,15 @@ from .github import (
     current_remote,
     format_author,
 )
+from .hf_backend import (
+    OFFICIAL_QWEN_MODELS,
+    HuggingFaceQwenBackend,
+    hf_dependencies_available,
+    list_cached_qwen_models,
+)
 from .tools import READ_ONLY_TOOLS, TOOL_SCHEMAS, WRITE_TOOLS, execute_tool
 from .ui import (
-    BOLD,
     FG_CORAL,
-    FG_GRAY,
-    FG_WHITE,
     RESET,
     clear_screen,
     enable_ansi,
@@ -37,7 +38,8 @@ from .ui import (
 )
 
 SYSTEM_PROMPT = (
-    "You are QwenCLI, a local AI coding and DevOps assistant running in the style of Claude Code. "
+    "You are QwenCLI, a local AI coding and DevOps assistant running official Qwen models "
+    "directly from Hugging Face in the style of Claude Code. "
     "You help the user inspect, write, edit, search files and run terminal commands inside their workspace. "
     "Respond concisely in the same language as the user. "
     "Use the provided tools when you need to inspect or modify the local repository."
@@ -46,30 +48,26 @@ SYSTEM_PROMPT = (
 CHANGELOG_TEXT = f"""\
 QwenCLI v{__version__} (by nvmook)
   • Claude Code-inspired terminal UI with mascot, rules, and live status bar
+  • Direct Hugging Face backend for official Qwen models (no Ollama required)
   • Shift+Tab mode cycling: auto / ask / plan
-  • Local OpenAI-compatible Qwen client (Ollama, LM Studio, vLLM, llama.cpp)
-  • Streaming responses and tool calling (6 built-in tools)
+  • Streaming generation and native <tool_call> parsing (6 built-in tools)
   • GitHub integration: /github and /push (commits as Claude)
-  • Slash commands: /help, /model, /endpoint, /mode, /github, /push, /status, /clear, /changelog, /exit"""
+  • Slash commands: /help, /model, /download, /device, /mode, /github, /push, /status, /clear, /save, /changelog, /exit"""
 
 HELP_TEXT = """\
 Commands:
   /help                  Show this help message
-  /model [name]          Show/set active Qwen model (lists server models if online)
-  /endpoint [url]        Show/set local OpenAI-compatible chat completions URL
+  /model [repo_id]       Show/switch official Hugging Face Qwen model
+  /download [repo_id]    Download official Qwen model directly from Hugging Face
+  /device [auto|cpu|cuda|mps]  Show/set inference device
   /mode [auto|ask|plan]  Switch permission mode (or press Shift+Tab)
   /github [owner/repo]   Connect current folder to a GitHub repository
   /push [message]        Commit all changes as Claude and push to GitHub
-  /status                Check local server connectivity and current settings
+  /status                Check model cache, HF dependencies, and settings
   /clear                 Clear conversation history and redraw screen
   /save                  Save current settings to appsettings.json
   /changelog             Show version notes
   /exit                  Quit QwenCLI"""
-
-
-def _endpoint_label(endpoint: str) -> str:
-    parsed = urlparse(endpoint)
-    return parsed.netloc or endpoint
 
 
 def _summarize_args(name: str, args: dict[str, Any]) -> str:
@@ -83,20 +81,26 @@ def _summarize_args(name: str, args: dict[str, Any]) -> str:
 
 
 class QwenAgent:
-    """Interactive agent session."""
+    """Interactive agent session backed directly by Hugging Face Qwen models."""
 
     def __init__(self, config: Config) -> None:
         self.config = config
-        self.client = LocalLLMClient(config)
+        self.backend = HuggingFaceQwenBackend(
+            model_id=config.model,
+            cache_dir=config.cache_dir,
+            device=config.device,
+            max_new_tokens=config.max_new_tokens,
+            temperature=config.temperature,
+        )
         self.messages: list[dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT}
         ]
         self.history: list[str] = []
-        self.connected = False
-        self.available_models: list[str] = []
+        self.ready = False
+        self.status_label = "Not downloaded · run /download"
 
-    def refresh_connection(self) -> None:
-        self.connected, self.available_models = self.client.check_connection()
+    def refresh_status(self) -> None:
+        self.ready, self.status_label = self.backend.status()
 
     def cycle_mode(self) -> str:
         idx = VALID_MODES.index(self.config.mode) if self.config.mode in VALID_MODES else 0
@@ -137,40 +141,62 @@ class QwenAgent:
                 )
             return True
 
-        if cmd == "/endpoint":
-            if arg:
-                self.config.endpoint = arg
-                self.refresh_connection()
-                status = "connected" if self.connected else "offline"
-                print_success(f"Endpoint set to: {self.config.endpoint} ({status})")
+        if cmd == "/device":
+            if arg.lower() in ("auto", "cpu", "cuda", "mps"):
+                self.config.device = arg.lower()
+                self.backend.device = arg.lower()
+                self.backend.unload()
+                self.refresh_status()
+                print_success(f"Device set to: {self.config.device}")
             else:
-                print_info(f"Endpoint: {self.config.endpoint}")
+                print_info(
+                    f"Current device: {self.config.device} (valid: auto, cpu, cuda, mps)"
+                )
             return True
 
         if cmd == "/model":
             if arg:
                 self.config.model = arg
-                print_success(f"Model set to: {self.config.model}")
+                self.backend.model_id = arg
+                self.backend.unload()
+                self.refresh_status()
+                print_success(f"Model set to: {self.config.model} ({self.status_label})")
             else:
-                self.refresh_connection()
-                print_info(f"Active model: {self.config.model}")
-                if self.available_models:
-                    print_info("Available on server:")
-                    for m in self.available_models:
-                        marker = "*" if m == self.config.model else " "
-                        print(f"  {marker} {m}")
-                else:
-                    print_error(
-                        f"Server offline at {self.config.endpoint}. Start Ollama/LM Studio or run /endpoint <url>."
-                    )
+                cached = set(list_cached_qwen_models(self.config.cache_dir))
+                print_info(f"Active model: {self.config.model} ({self.status_label})")
+                print_info("Official Hugging Face Qwen models:")
+                for item in OFFICIAL_QWEN_MODELS:
+                    mid = item["id"]
+                    mark = "*" if mid == self.config.model else " "
+                    tag = " [cached]" if mid in cached else ""
+                    print(f"  {mark} {mid}{tag} — {item['desc']}")
+                print_info("Run /download <repo_id> to download directly from Hugging Face.")
+            return True
+
+        if cmd in ("/download", "/pull"):
+            target = arg or self.config.model
+            self.config.model = target
+            self.backend.model_id = target
+            print_info(f"Downloading {target} from Hugging Face Hub...")
+            ok, msg = self.backend.download_model(target)
+            self.refresh_status()
+            if ok:
+                print_success(msg)
+            else:
+                print_error(msg)
             return True
 
         if cmd == "/status":
-            self.refresh_connection()
-            state = "Connected" if self.connected else "Offline"
+            self.refresh_status()
+            deps_ok, missing = hf_dependencies_available()
+            cached = list_cached_qwen_models(self.config.cache_dir)
             print_info(
-                f"Status: {state} | Model: {self.config.model} | "
-                f"Endpoint: {self.config.endpoint} | Mode: {self.config.mode}"
+                f"Status: {self.status_label} | Model: {self.config.model} | "
+                f"Device: {self.config.device} | Mode: {self.config.mode}"
+            )
+            print_info(
+                f"HF packages: {'installed' if deps_ok else 'missing (' + ', '.join(missing) + ')'} | "
+                f"Cached Qwen models: {len(cached)}"
             )
             return True
 
@@ -253,7 +279,7 @@ class QwenAgent:
                 sys.stdout.write(token)
                 sys.stdout.flush()
 
-            response = self.client.chat_stream(
+            response = self.backend.generate_stream(
                 messages=self.messages,
                 tools=self._active_tools(),
                 on_token=_on_token,
@@ -264,12 +290,12 @@ class QwenAgent:
                 sys.stdout.flush()
 
             if response.error:
-                self.connected = False
+                self.refresh_status()
                 print_error(response.error)
-                print_info("Tip: start your local Qwen server (e.g. Ollama) or use /endpoint and /model.")
+                print_info("Tip: install HF deps or run /download to fetch an official Qwen model.")
                 return
 
-            self.connected = True
+            self.refresh_status()
             assistant_msg: dict[str, Any] = {
                 "role": "assistant",
                 "content": response.content or "",
@@ -321,7 +347,7 @@ class QwenAgent:
 
     def run(self) -> int:
         enable_ansi()
-        self.refresh_connection()
+        self.refresh_status()
         clear_screen()
         print_banner(model=self.config.model, cwd=str(Path.cwd()))
 
@@ -329,8 +355,8 @@ class QwenAgent:
             try:
                 user_input = read_prompt_box(
                     mode=self.config.mode,
-                    connected=self.connected,
-                    endpoint_label=_endpoint_label(self.config.endpoint),
+                    connected=self.ready,
+                    endpoint_label=self.status_label,
                     on_cycle_mode=self.cycle_mode,
                     history=self.history,
                 )
@@ -357,11 +383,11 @@ class QwenAgent:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="qwencli",
-        description="QwenCLI — Local AI Agent in the style of Claude Code (by nvmook)",
+        description="QwenCLI — Local AI Agent with direct Hugging Face Qwen (by nvmook)",
     )
     parser.add_argument("--config", help="Path to appsettings.json")
-    parser.add_argument("--model", help="Override model name")
-    parser.add_argument("--endpoint", help="Override OpenAI-compatible endpoint URL")
+    parser.add_argument("--model", help="Official Hugging Face Qwen repo id (e.g. Qwen/Qwen2.5-Coder-3B-Instruct)")
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda", "mps"), help="Inference device")
     parser.add_argument("--mode", choices=VALID_MODES, help="Initial permission mode")
     parser.add_argument("--version", action="version", version=f"QwenCLI v{__version__}")
     return parser.parse_args(argv)
@@ -372,8 +398,8 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config(args.config)
     if args.model:
         cfg.model = args.model
-    if args.endpoint:
-        cfg.endpoint = args.endpoint
+    if args.device:
+        cfg.device = args.device
     if args.mode:
         cfg.mode = args.mode
     agent = QwenAgent(cfg)

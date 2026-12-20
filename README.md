@@ -2,11 +2,12 @@
 <div align="center">
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
+![HuggingFace](https://img.shields.io/badge/Hugging%20Face-Official%20Qwen-FFD21E?style=flat-square&logo=huggingface&logoColor=black)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 ![Version](https://img.shields.io/badge/Version-v1.5.0-orange?style=flat-square)
 
-**Локальный запуск Qwen в стиле Claude Code | Умный помощник прямо в командной строке**
+**Локальный запуск официальных моделей Qwen напрямую с Hugging Face — без Ollama и сторонних серверов**
 
 </div>
 
@@ -14,7 +15,7 @@
 
 ## 📖 О проекте
 
-**QwenCLI** — это инструмент командной строки с локальным запуском моделей Qwen в стиле **Claude Code**. Через диалог на естественном языке он помогает писать и редактировать код, выполнять системные команды, работать с файлами и искать по проекту — полностью локально, без привязки к облачным сервисам и без внешних зависимостей.
+**QwenCLI** — это инструмент командной строки в стиле **Claude Code**, который работает напрямую с официальными моделями **Qwen** с **Hugging Face** (`Qwen/Qwen2.5-Coder-*`, `Qwen/Qwen3-*`). Никаких Ollama, LM Studio, vLLM или облачных API — модели скачиваются и запускаются локально прямо внутри QwenCLI.
 
 ---
 
@@ -22,12 +23,14 @@
 
 | Возможность | Описание |
 |------|------|
+| 🤗 **Прямой Hugging Face** | Загрузка и локальный запуск официальных моделей `Qwen/*` через `transformers` + `huggingface_hub` |
 | 🎨 **Дизайн Claude Code** | Маскот, шапка с моделью и путём, рамка ввода и живая строка статуса |
 | 🔀 **Режимы работы** | Переключение `auto` / `ask` / `plan` по `Shift+Tab` |
 | 🔧 **Выполнение команд** | Кроссплатформенный запуск команд в терминале (`run_command`) |
 | 📄 **Чтение файлов** | Умное чтение кода и конфигов с автоопределением кодировки (`read_file`) |
 | ✍️ **Запись и правка** | Создание и точечное редактирование файлов (`write_file`, `edit_file`) |
 | 🔍 **Поиск и навигация** | Поиск по ключевым словам и просмотр директорий (`search_content`, `list_directory`) |
+| 🐙 **GitHub** | Подключение репозитория (`/github owner/repo`) и пуш коммитов от лица Claude (`/push`) |
 
 ---
 
@@ -35,34 +38,32 @@
 
 ```
  ▐▛███▜▌   QwenCLI v1.5.0
-▝▜█████▛▘  qwen2.5-coder:latest · Local Qwen
+▝▜█████▛▘  Qwen/Qwen2.5-Coder-3B-Instruct · Hugging Face Direct
   ▘▘ ▝▝    C:\Users\User
 
-  Updated: 6 tools, local streaming, auto/ask/plan modes
+  Updated: 6 tools, direct HF Qwen, auto/ask/plan modes
   /changelog for details · /help for commands
 
 ────────────────────────────────────────────────────────────────────────────
 > 
 ────────────────────────────────────────────────────────────────────────────
- ▸▸ auto mode on (shift+tab to cycle)                    Offline · run /model
+ ▸▸ auto mode on (shift+tab to cycle)        Not downloaded · run /download
 ```
 
 ---
 
 ## 🔬 Стек технологий
 
-- **Язык**: Python 3.10+ (только стандартная библиотека, без `pip`-зависимостей)
-- **AI-модель**: локальный Qwen (Ollama, LM Studio, vLLM, llama.cpp и др. OpenAI-совместимые серверы)
+- **Язык**: Python 3.10+
+- **Инференс и модели**: `torch`, `transformers`, `huggingface_hub`, `accelerate` (официальные `Qwen/*`)
 - **UI**: ANSI / Truecolor терминальный интерфейс в стиле Claude Code
 
 ### Особенности
 
-- ✅ **Локальный запуск** — приватная работа без отправки данных в облако
-- ✅ **Без зависимостей** — запускается через `python -m qwencli` или `python qwencli.py`
-- ✅ **Потоковый диалог** — вывод ответа токенами в реальном времени
-- ✅ **Вызов инструментов (Tool Calling)** — 6 встроенных инструментов
-- ✅ **Слэш-команды** — `/help`, `/model`, `/endpoint`, `/mode`, `/github`, `/push`, `/status`, `/clear`, `/save`, `/changelog`, `/exit`
-- ✅ **GitHub** — подключение репозитория (`/github owner/repo`) и пуш коммитов от лица Claude (`/push`)
+- ✅ **Независим от Ollama** — работает напрямую с официальными весами Qwen с Hugging Face
+- ✅ **Нативный Tool Calling** — разбор `<tool_call>` блоков прямо из ответа модели
+- ✅ **Потоковый диалог** — вывод ответа токенами в реальном времени (`TextIteratorStreamer`)
+- ✅ **Слэш-команды** — `/help`, `/model`, `/download`, `/device`, `/mode`, `/github`, `/push`, `/status`, `/clear`, `/save`, `/changelog`, `/exit`
 
 ---
 

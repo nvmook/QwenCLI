@@ -93,7 +93,7 @@ def render_header(
     work_dir = cwd or str(Path.cwd())
     info_lines = [
         f"{BOLD}{FG_WHITE}{app_name}{RESET} {FG_GRAY}v{version}{RESET}",
-        f"{FG_GRAY}{model} · Local Qwen{RESET}",
+        f"{FG_GRAY}{model} · Hugging Face Direct{RESET}",
         f"{FG_GRAY}{work_dir}{RESET}",
     ]
     rows: list[str] = []
@@ -102,7 +102,7 @@ def render_header(
 
     summary = [
         "",
-        f"  {BOLD}{FG_WHITE}Updated:{RESET} {FG_WHITE}6 tools, local streaming, auto/ask/plan modes{RESET}",
+        f"  {BOLD}{FG_WHITE}Updated:{RESET} {FG_WHITE}6 tools, direct HF Qwen, auto/ask/plan modes{RESET}",
         f"  {UNDERLINE}{FG_GRAY}/changelog{RESET}{FG_GRAY} for details · {RESET}{UNDERLINE}{FG_GRAY}/help{RESET}{FG_GRAY} for commands{RESET}",
         "",
     ]
@@ -112,7 +112,7 @@ def render_header(
 def render_status_bar(
     mode: str,
     connected: bool,
-    endpoint_label: str,
+    status_label: str,
     width: int | None = None,
 ) -> str:
     """Render the bottom status line with mode on the left and status on the right."""
@@ -121,9 +121,9 @@ def render_status_bar(
     left = f" {color}▸▸ {label}{RESET} {FG_GRAY}(shift+tab to cycle){RESET}"
 
     if connected:
-        right = f"{FG_GREEN}Connected · {endpoint_label}{RESET} "
+        right = f"{FG_GREEN}{status_label}{RESET} "
     else:
-        right = f"{FG_RED}Offline · run /model{RESET} "
+        right = f"{FG_RED}{status_label}{RESET} "
 
     gap = w - visible_len(left) - visible_len(right)
     if gap < 2:
