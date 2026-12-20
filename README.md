@@ -7,7 +7,7 @@
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 ![Version](https://img.shields.io/badge/Version-v1.5.0-orange?style=flat-square)
 
-**Локальный запуск официальных моделей Qwen напрямую с Hugging Face — без Ollama и сторонних серверов**
+**Локальный AI-агент в стиле Claude Code: официальный Qwen с Hugging Face, свои модели с диска или localhost**
 
 </div>
 
@@ -15,7 +15,7 @@
 
 ## 📖 О проекте
 
-**QwenCLI** — это инструмент командной строки в стиле **Claude Code**, который работает напрямую с официальными моделями **Qwen** с **Hugging Face** (`Qwen/Qwen2.5-Coder-*`, `Qwen/Qwen3-*`). Никаких Ollama, LM Studio, vLLM или облачных API — модели скачиваются и запускаются локально прямо внутри QwenCLI.
+**QwenCLI** — это инструмент командной строки в стиле **Claude Code**. По умолчанию он скачивает и запускает официальные модели **Qwen** напрямую с **Hugging Face** (`Qwen/Qwen2.5-Coder-*`, `Qwen/Qwen3-*`) без сторонних серверов, а при желании позволяет подключить **свою папку с моделью на диске** или **localhost-сервер**.
 
 ---
 
@@ -23,24 +23,33 @@
 
 | Возможность | Описание |
 |------|------|
-| 🤗 **Прямой Hugging Face** | Выбор, загрузка и локальный запуск официальных моделей `Qwen/*` через `/model` |
-| 🎨 **Дизайн Claude Code** | Маскот, шапка с моделью и путём, рамка ввода, живая строка статуса |
-| ✨ **Анимация размышления** | Пульсирующая звёздочка (`· ✢ ✳ ∗ ✻ ✽`), случайные фразы и бегущий градиент оранжевый → белый |
-| 📋 **Выбор команд (`/`)** | Выпадающий список слэш-команд с фильтрацией, навигацией стрелками и автодополнением `Tab` |
+| 🤗 **Модели через `/model`** | Официальные `Qwen/*` с Hugging Face (одна чистая шкала загрузки), папка с диска или `http://localhost:...` |
+| ⚡ **Автоустановка и GPU** | Одна команда, автоопределение NVIDIA (`cu128`, включая RTX 50xx) и запрос согласия |
+| 🎨 **Дизайн Claude Code** | Маскот, шапка, строка ввода, закрепляемая внизу экрана после первого сообщения |
+| ✨ **Анимация размышления** | Пульсирующая звёздочка (`· ✢ ✳ ∗ ✻ ✽`), бегущий оранжевый градиент и умные статусы задач |
+| 📋 **Выбор команд (`/`)** | Выпадающее меню с фильтрацией, стрелками `↑`/`↓` и автодополнением по `Tab` |
 | 🔀 **Режимы работы** | Переключение `auto` / `ask` / `plan` по `Shift+Tab` |
-| 🔧 **Выполнение команд** | Кроссплатформенный запуск команд в терминале (`run_command`) |
-| 📄 **Чтение файлов** | Умное чтение кода и конфигов с автоопределением кодировки (`read_file`) |
-| ✍️ **Запись и правка** | Создание и точечное редактирование файлов (`write_file`, `edit_file`) |
-| 🔍 **Поиск и навигация** | Поиск по ключевым словам и просмотр директорий (`search_content`, `list_directory`) |
+| 🔧 **6 встроенных инструментов** | `run_command`, `read_file`, `write_file`, `edit_file`, `search_content`, `list_directory` |
 | 🐙 **GitHub** | Подключение репозитория (`/github owner/repo`) и пуш коммитов от лица Claude (`/push`) |
 
 ---
 
-## 🚀 Полная инструкция по установке
+## 🚀 Установка и запуск
 
-### ⚡ Установка одной командой (рекомендуется)
+### Требования
 
-Скрипт сам скачает репозиторий, установит CLI, **автоматически определит видеокарту NVIDIA** (через `nvidia-smi`), спросит согласие и поставит нужную сборку **PyTorch (CUDA или CPU)** + `transformers`, `huggingface_hub`, `accelerate`.
+- **Python 3.10+** (`python --version`)
+- **Git** (для клонирования и команд `/github`, `/push`)
+- **Память (RAM или VRAM)** — запускается даже на обычном ноутбуке:
+  - `Qwen/Qwen2.5-Coder-1.5B-Instruct` — ~2–3 ГБ
+  - `Qwen/Qwen2.5-Coder-3B-Instruct` — ~4–6 ГБ *(по умолчанию)*
+  - `Qwen/Qwen2.5-Coder-7B-Instruct` — ~8–14 ГБ
+  - `Qwen/Qwen2.5-Coder-14B-Instruct` — ~16–28 ГБ
+- **NVIDIA GPU (необязательно)**: установщик сам определяет видеокарту и ставит **PyTorch CUDA 12.8 (`cu128`)** с поддержкой RTX 20xx–50xx (`sm_120`). Без GPU используется CPU.
+
+### Способ 1: Установка одной командой (рекомендуется)
+
+Скрипт клонирует (или обновит) репозиторий, установит `qwencli`, определит NVIDIA GPU, спросит согласие `[Y/n]` и поставит нужный **PyTorch (CUDA 12.8 или CPU)** вместе с `transformers`, `huggingface_hub` и `accelerate`.
 
 **Windows (PowerShell):**
 ```powershell
@@ -52,100 +61,58 @@ irm https://raw.githubusercontent.com/nvmook/QwenCLI/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/nvmook/QwenCLI/main/install.sh | bash
 ```
 
-Если репозиторий уже скачан — достаточно одной команды:
-```powershell
-python -m qwencli --setup
-```
-(или прямо внутри QwenCLI согласиться при первом запуске / выполнить `/setup`).
-
----
-
-### Ручная установка
-
-### Требования
-
-- **Python 3.10+** (проверить: `python --version`)
-- **Git** (для клонирования и команд `/github`, `/push`)
-- **Память (RAM или VRAM)** — можно запускать даже на обычном ноутбуке:
-  - `Qwen/Qwen2.5-Coder-1.5B-Instruct` — ~2–3 ГБ (подходит почти для любого ПК)
-  - `Qwen/Qwen2.5-Coder-3B-Instruct` — ~4–6 ГБ (по умолчанию)
-  - `Qwen/Qwen2.5-Coder-7B-Instruct` — ~8–14 ГБ
-  - `Qwen/Qwen2.5-Coder-14B-Instruct` — ~16–28 ГБ
-- **NVIDIA GPU (необязательно)**: установщик автоматически выбирает **PyTorch CUDA 12.8 (`cu128`)**, поддерживающий в том числе RTX 50xx (`sm_120`). Без GPU работает на CPU.
-
-### 1. Клонирование репозитория
+### Способ 2: Ручная установка
 
 ```powershell
 git clone https://github.com/nvmook/QwenCLI.git
 cd QwenCLI
-```
-
-### 2. Создание виртуального окружения (рекомендуется)
-
-```powershell
-# Windows (PowerShell)
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+.\.venv\Scripts\Activate.ps1   # Linux/macOS: source .venv/bin/activate
+pip install -e .
+python -m qwencli --setup
 ```
 
-```bash
-# Linux / macOS
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-### 3. Установка зависимостей
-
-Для работы с официальными моделями Qwen напрямую с Hugging Face установите опциональные зависимости (`torch`, `transformers`, `huggingface_hub`, `accelerate`):
+### Обновление уже установленной копии
 
 ```powershell
-# Стандартная установка (CPU или системный PyTorch)
-pip install -e ".[hf]"
+cd QwenCLI
+git pull
+python -m qwencli --setup
 ```
 
-Если у вас видеокарта **NVIDIA (CUDA)** — сначала поставьте PyTorch с поддержкой CUDA с [pytorch.org](https://pytorch.org/get-started/locally/), затем:
-
-```powershell
-pip install -e ".[hf]"
-```
-
-*(Если хотите только посмотреть интерфейс без скачивания весов — `pip install -e .` или прямой запуск без установки тоже работают.)*
-
-### 4. Запуск QwenCLI
+### Запуск
 
 ```powershell
 python -m qwencli
 ```
 
-или (если ставили через `pip install -e .`):
+*(или просто `qwencli`, если активировано виртуальное окружение / пакет установлен через `pip install -e .`)*
 
-```powershell
-qwencli
-```
+---
 
-### 5. Выбор и загрузка модели Qwen с Hugging Face
+## 🧠 Выбор модели (`/model`)
 
-Внутри QwenCLI введите:
+Внутри QwenCLI введите `/model` — доступны три варианта:
 
-```
-/model
-```
+1. **Официальная модель с Hugging Face** — выберите номер из списка или введите `repo_id` (например `Qwen/Qwen2.5-Coder-3B-Instruct`). Если модели нет в кэше `~/.cache/huggingface/hub`, она скачается с **одной чистой шкалой прогресса**.
+2. **Своя модель с диска** — укажите путь к папке с файлами модели:
+   ```
+   /model C:\models\my-qwen
+   ```
+3. **Свой localhost-сервер** (OpenAI-совместимый API):
+   ```
+   /model http://localhost:11434
+   /model http://127.0.0.1:1234/v1/chat/completions
+   ```
 
-Появится нумерованный список официальных моделей `Qwen/*`. Введите номер модели или любой `repo_id` (например, `Qwen/Qwen2.5-Coder-3B-Instruct`) — если модели ещё нет в кэше `~/.cache/huggingface/hub`, она скачается с **одной чистой шкалой прогресса**.
-
-Также `/model` поддерживает свои модели:
-- **С диска**: `/model C:\models\my-qwen` (папка с файлами модели)
-- **С localhost**: `/model http://localhost:11434` или `/model http://127.0.0.1:1234/v1/chat/completions`
-
-Можно сразу указать при запуске:
-
+Также модель можно передать сразу при запуске:
 ```powershell
 python -m qwencli --model Qwen/Qwen2.5-Coder-1.5B-Instruct --device auto
 ```
 
-### 6. Конфигурация (необязательно)
+---
 
-Скопируйте шаблон и отредактируйте под себя:
+## ⚙️ Конфигурация (необязательно)
 
 ```powershell
 copy appsettings.example.json appsettings.json
@@ -165,19 +132,17 @@ copy appsettings.example.json appsettings.json
 }
 ```
 
-Переменные окружения (имеют приоритет над `appsettings.json`):
-
-| Переменная | Описание |
+| Переменная окружения | Описание |
 |------|------|
-| `QWENCLI_MODEL` | ID модели на Hugging Face (например `Qwen/Qwen3-4B`) |
+| `QWENCLI_MODEL` | ID модели на Hugging Face, путь к папке или URL localhost |
 | `QWENCLI_DEVICE` | Устройство инференса: `auto`, `cpu`, `cuda`, `mps` |
-| `QWENCLI_CACHE_DIR` | Своя папка для кэша весов Hugging Face |
-| `QWENCLI_MODE` | Начальный режим прав: `auto`, `ask`, `plan` |
+| `QWENCLI_CACHE_DIR` | Своя папка для кэша моделей Hugging Face |
+| `QWENCLI_MODE` | Режим прав: `auto`, `ask`, `plan` |
 | `QWENCLI_GITHUB_REPO` | Репозиторий GitHub (`owner/repo`) |
 | `QWENCLI_GIT_AUTHOR_NAME` | Имя автора коммитов (по умолчанию `Claude`) |
 | `QWENCLI_GIT_AUTHOR_EMAIL` | Email автора коммитов (по умолчанию `noreply@anthropic.com`) |
 
-### 7. Подключение к GitHub и пуш от лица Claude
+### Подключение к GitHub и пуш от лица Claude
 
 ```
 /github owner/repo
@@ -222,7 +187,7 @@ copy appsettings.example.json appsettings.json
   /model          Select and download official Hugging Face Qwen models
   /push           Commit all changes as Claude and push to GitHub
   /save           Save current settings to appsettings.json
-  ↓ 1 more
+  ↓ 2 more
 ```
 
 ---
@@ -230,7 +195,7 @@ copy appsettings.example.json appsettings.json
 ## 🔬 Стек технологий
 
 - **Язык**: Python 3.10+
-- **Инференс и модели**: `torch`, `transformers`, `huggingface_hub`, `accelerate` (официальные `Qwen/*`)
+- **Инференс и модели**: `torch` (`cu128` / CPU), `transformers`, `huggingface_hub`, `accelerate`
 - **UI**: ANSI / Truecolor терминальный интерфейс в стиле Claude Code
 
 ---
