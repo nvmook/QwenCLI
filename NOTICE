@@ -1,0 +1,18 @@
+QwenCLI (Local Edition)
+Copyright (c) 2026 nvmook
+
+This product includes software based on QwenCLI:
+- Original project: https://github.com/anan1213095357/QwenCLI
+- Original author: using_unsafe
+- License: MIT License
+
+Modifications and adaptations for local Qwen execution in the style of
+Claude Code are Copyright (c) 2026 nvmook.
+
+Third-Party Trademarks and References:
+- "Qwen" is a trademark of Alibaba Cloud.
+- "Claude" and "Claude Code" are trademarks of Anthropic.
+- ".NET" is a trademark of Microsoft Corporation.
+
+This project is an independent work and is not affiliated with, endorsed by,
+or sponsored by Alibaba Cloud, Anthropic, or Microsoft.
