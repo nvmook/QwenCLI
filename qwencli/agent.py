@@ -22,6 +22,7 @@ from .hf_backend import (
     hf_dependencies_available,
     list_cached_qwen_models,
 )
+from .installer import detect_nvidia_gpu, install_dependencies, prompt_yes_no
 from .tools import READ_ONLY_TOOLS, TOOL_SCHEMAS, WRITE_TOOLS, execute_tool
 from .ui import (
     FG_CORAL,
@@ -67,6 +68,7 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/model", "Select and download official Hugging Face Qwen models"),
     ("/push", "Commit all changes as Claude and push to GitHub"),
     ("/save", "Save current settings to appsettings.json"),
+    ("/setup", "Auto-detect NVIDIA GPU and install HF dependencies"),
     ("/status", "Check model cache, HF dependencies, and settings"),
 ]
 
@@ -170,6 +172,14 @@ class QwenAgent:
                 if target in cached:
                     print_success(f"Model set to: {target} [cached]")
                     return
+                deps_ok, _ = hf_dependencies_available()
+                if not deps_ok:
+                    print_info("Hugging Face dependencies are not installed yet.")
+                    ok_inst, inst_msg = install_dependencies(auto_yes=False)
+                    if not ok_inst:
+                        print_error(inst_msg)
+                        return
+                    print_success(inst_msg)
                 print_info(f"Model set to: {target} — downloading from Hugging Face Hub...")
                 ok, msg = self.backend.download_model(target)
                 self.refresh_status()
@@ -220,14 +230,25 @@ class QwenAgent:
             self.refresh_status()
             deps_ok, missing = hf_dependencies_available()
             cached = list_cached_qwen_models(self.config.cache_dir)
+            gpu = detect_nvidia_gpu()
             print_info(
                 f"Status: {self.status_label} | Model: {self.config.model} | "
                 f"Device: {self.config.device} | Mode: {self.config.mode}"
             )
+            print_info(f"GPU: {gpu.summary}")
             print_info(
                 f"HF packages: {'installed' if deps_ok else 'missing (' + ', '.join(missing) + ')'} | "
                 f"Cached Qwen models: {len(cached)}"
             )
+            return True
+
+        if cmd == "/setup":
+            ok, msg = install_dependencies(auto_yes=(arg.lower() in ("-y", "--yes", "yes")))
+            self.refresh_status()
+            if ok:
+                print_success(msg)
+            else:
+                print_error(msg)
             return True
 
         if cmd == "/save":
@@ -388,6 +409,20 @@ class QwenAgent:
         clear_screen()
         print_banner(model=self.config.model, cwd=str(Path.cwd()))
 
+        if sys.stdin.isatty():
+            deps_ok, missing = hf_dependencies_available()
+            if not deps_ok:
+                print_info(
+                    f"Missing HF packages ({', '.join(missing)}). Auto-detect NVIDIA & install now?"
+                )
+                if prompt_yes_no("Run automatic setup", default=True):
+                    ok, msg = install_dependencies(auto_yes=True)
+                    if ok:
+                        print_success(msg)
+                    else:
+                        print_error(msg)
+                    self.refresh_status()
+
         while True:
             try:
                 user_input = read_prompt_box(
@@ -427,12 +462,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--model", help="Official Hugging Face Qwen repo id (e.g. Qwen/Qwen2.5-Coder-3B-Instruct)")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda", "mps"), help="Inference device")
     parser.add_argument("--mode", choices=VALID_MODES, help="Initial permission mode")
+    parser.add_argument(
+        "--setup",
+        action="store_true",
+        help="Auto-detect NVIDIA GPU and install PyTorch + Hugging Face dependencies",
+    )
+    parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="Skip confirmation prompt during --setup",
+    )
     parser.add_argument("--version", action="version", version=f"QwenCLI v{__version__}")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.setup:
+        ok, msg = install_dependencies(auto_yes=args.yes)
+        print(msg)
+        return 0 if ok else 1
     cfg = load_config(args.config)
     if args.model:
         cfg.model = args.model

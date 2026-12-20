@@ -15,6 +15,11 @@ from qwencli.hf_backend import (
     OFFICIAL_QWEN_MODELS,
     parse_tool_calls,
 )
+from qwencli.installer import (
+    GpuInfo,
+    build_install_commands,
+    parse_nvidia_smi_output,
+)
 from qwencli.tools import (
     TOOL_SCHEMAS,
     execute_tool,
@@ -217,6 +222,29 @@ class TestGitHub(unittest.TestCase):
 
     def test_format_author_defaults_to_claude(self) -> None:
         self.assertEqual(format_author(), "Claude <noreply@anthropic.com>")
+
+
+class TestInstaller(unittest.TestCase):
+    def test_parse_nvidia_smi_output(self) -> None:
+        gpu = parse_nvidia_smi_output("NVIDIA GeForce RTX 4060, 560.94, 8188 MiB\n")
+        self.assertTrue(gpu.has_nvidia)
+        self.assertEqual(gpu.name, "NVIDIA GeForce RTX 4060")
+        self.assertEqual(gpu.driver_version, "560.94")
+        self.assertEqual(gpu.vram_mb, 8188)
+        self.assertIn("RTX 4060", gpu.summary)
+
+        empty = parse_nvidia_smi_output("")
+        self.assertFalse(empty.has_nvidia)
+        self.assertIn("CPU mode", empty.summary)
+
+    def test_build_install_commands_cuda_vs_cpu(self) -> None:
+        cuda_cmds = build_install_commands(GpuInfo(has_nvidia=True, name="RTX 4090"))
+        self.assertTrue(any("cu124" in " ".join(c) for c in cuda_cmds))
+        self.assertTrue(any("transformers" in " ".join(c) for c in cuda_cmds))
+
+        cpu_cmds = build_install_commands(GpuInfo(has_nvidia=False))
+        self.assertFalse(any("cu124" in " ".join(c) for c in cpu_cmds))
+        self.assertTrue(any("transformers" in " ".join(c) for c in cpu_cmds))
 
 
 if __name__ == "__main__":

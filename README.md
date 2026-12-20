@@ -38,6 +38,30 @@
 
 ## 🚀 Полная инструкция по установке
 
+### ⚡ Установка одной командой (рекомендуется)
+
+Скрипт сам скачает репозиторий, установит CLI, **автоматически определит видеокарту NVIDIA** (через `nvidia-smi`), спросит согласие и поставит нужную сборку **PyTorch (CUDA или CPU)** + `transformers`, `huggingface_hub`, `accelerate`.
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/nvmook/QwenCLI/main/install.ps1 | iex
+```
+
+**Linux / macOS:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/nvmook/QwenCLI/main/install.sh | bash
+```
+
+Если репозиторий уже скачан — достаточно одной команды:
+```powershell
+python -m qwencli --setup
+```
+(или прямо внутри QwenCLI согласиться при первом запуске / выполнить `/setup`).
+
+---
+
+### Ручная установка
+
 ### Требования
 
 - **Python 3.10+** (проверить: `python --version`)
