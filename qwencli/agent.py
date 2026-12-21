@@ -60,10 +60,10 @@ SYSTEM_PROMPT = (
     "1. NEVER dump code in chat telling the user 'you can save this file yourself'. "
     "You MUST execute changes directly on disk using tools (`list_directory`, `read_file`, "
     "`delete_file`, `write_file`, `edit_file`, `search_content`, `run_command`).\n"
-    "2. When asked to inspect, clean, delete, rewrite, or build something in the repository, "
-    "first call `list_directory` (and `read_file` if needed), then call `delete_file` / "
-    "`write_file` / `edit_file` step-by-step until every file is actually created or updated on disk.\n"
-    "3. Never delete `.git`. Respond concisely in the same language as the user AFTER completing all tool calls."
+    "2. To delete all files in the repository, call `delete_file` with `path: \"*\"` (it safely keeps `.git`).\n"
+    "3. Strictly use the exact programming language and file extensions requested by the user "
+    "(e.g., Python -> `.py`, HTML/JS -> `.html`/`.js`, C# -> `.cs`).\n"
+    "4. Always write your final response in the EXACT same human language as the user's message!"
 )
 
 CHANGELOG_TEXT = f"""\
@@ -131,6 +131,16 @@ def requires_write_action(prompt: str) -> bool:
     return any(v in low for v in _ACTION_VERBS)
 
 
+def _language_rule(user_text: str) -> str:
+    """Return an explicit language lock matching the user's prompt language."""
+    if any("а" <= ch.lower() <= "я" or ch.lower() == "ё" for ch in user_text):
+        return (
+            "\n\nЯЗЫК ОТВЕТА: Пользователь пишет на РУССКОМ языке. "
+            "Отвечай СТРОГО на русском языке (НЕ переходи на английский!)."
+        )
+    return ""
+
+
 def _workspace_snapshot_note() -> str:
     """Build a short live snapshot of the current directory so the model sees actual files."""
     cwd = Path.cwd().resolve()
@@ -189,9 +199,17 @@ class QwenAgent:
                 status_label=self.status_label,
             )
 
+    def _persist_if_enabled(self) -> None:
+        if self.config.auto_persist:
+            try:
+                self.config.save()
+            except OSError:
+                pass
+
     def cycle_mode(self) -> str:
         idx = VALID_MODES.index(self.config.mode) if self.config.mode in VALID_MODES else 0
         self.config.mode = VALID_MODES[(idx + 1) % len(VALID_MODES)]
+        self._persist_if_enabled()
         return self.config.mode
 
     def _prompt_subinput(self, prefix: str) -> str:
@@ -264,6 +282,7 @@ class QwenAgent:
         if cmd == "/mode":
             if arg.lower() in VALID_MODES:
                 self.config.mode = arg.lower()
+                self._persist_if_enabled()
                 self.refresh_status()
                 print_success(f"Mode set to: {self.config.mode}")
             else:
@@ -277,6 +296,7 @@ class QwenAgent:
                 self.config.device = arg.lower()
                 self.backend.device = arg.lower()
                 self.backend.unload()
+                self._persist_if_enabled()
                 self.refresh_status()
                 print_success(f"Device set to: {self.config.device}")
             else:
@@ -321,6 +341,7 @@ class QwenAgent:
                     self.config.model = target
                     self.backend.model_id = target
                     self.backend.unload()
+                    self._persist_if_enabled()
                     self.refresh_status()
                     print_success(f"Connected to localhost server: {target}")
                     return
@@ -328,6 +349,7 @@ class QwenAgent:
                     self.config.model = target
                     self.backend.model_id = target
                     self.backend.unload()
+                    self._persist_if_enabled()
                     self.refresh_status()
                     print_success(f"Model set to local folder: {target}")
                     return
@@ -340,6 +362,7 @@ class QwenAgent:
                 self.config.model = target
                 self.backend.model_id = target
                 self.backend.unload()
+                self._persist_if_enabled()
                 self.refresh_status()
                 if target in cached:
                     print_success(f"Model set to: {target} [cached]")
@@ -460,6 +483,7 @@ class QwenAgent:
                 ok, msg = connect_github_repo(arg)
                 if ok:
                     self.config.github_repo = arg
+                    self._persist_if_enabled()
                     self.refresh_status()
                     print_success(msg)
                     print_info(f"Commit author: {format_author(res_name, res_email)}")
@@ -581,9 +605,12 @@ class QwenAgent:
 
     def ask_llm(self, user_input: str) -> None:
         self.has_chatted = True
-        # Refresh system message with current live workspace file list
+        lang_lock = _language_rule(user_input)
+        # Refresh system message with current live workspace file list + user language lock
         if self.messages and self.messages[0].get("role") == "system":
-            self.messages[0]["content"] = SYSTEM_PROMPT + _workspace_snapshot_note()
+            self.messages[0]["content"] = (
+                SYSTEM_PROMPT + _workspace_snapshot_note() + lang_lock
+            )
         self.messages.append({"role": "user", "content": user_input})
         base_activity = classify_task_activity(user_input)
         include_tools = should_include_tools(user_input) or requires_write_action(user_input)
@@ -731,12 +758,16 @@ class QwenAgent:
                     is_err = result.startswith("Error:")
                     print_tool_result(result, is_error=is_err)
 
+                if lang_lock:
+                    tool_output = f"{result}\n[Ответь пользователю на русском языке]"
+                else:
+                    tool_output = result
                 self.messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": tc.id,
                         "name": tc.name,
-                        "content": result,
+                        "content": tool_output,
                     }
                 )
 

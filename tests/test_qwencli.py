@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from qwencli.agent import QwenAgent, requires_write_action, should_include_tools
+from qwencli.agent import QwenAgent, _language_rule, requires_write_action, should_include_tools
 from qwencli.config import Config, load_config
 from qwencli.github import (
     build_fallback_commit_message,
@@ -86,18 +86,21 @@ class TestConfig(unittest.TestCase):
 
     def test_save_and_load_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "appsettings.json"
+            path = Path(tmp) / "settings.json"
             cfg = Config(
                 model="Qwen/Qwen2.5-Coder-7B-Instruct",
                 device="cuda",
                 mode="request",
-                git_author_name="Claude",
+                git_author_name="QwenCLI",
+                config_path=str(path),
+                auto_persist=True,
             )
-            cfg.save(path)
+            agent = QwenAgent(cfg)
+            agent.handle_command("/mode turbo")
             loaded = load_config(path)
             self.assertEqual(loaded.model, "Qwen/Qwen2.5-Coder-7B-Instruct")
             self.assertEqual(loaded.device, "cuda")
-            self.assertEqual(loaded.mode, "request")
+            self.assertEqual(loaded.mode, "turbo")
 
     def test_env_override(self) -> None:
         old = os.environ.get("QWENCLI_MODEL")
@@ -258,13 +261,18 @@ class TestTools(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             try:
                 os.chdir(tmp)
-                (Path(tmp) / ".git").mkdir()
+                # Without .git, wildcard bulk-clear is refused
                 (Path(tmp) / "old.txt").write_text("bye", encoding="utf-8")
+                self.assertIn("without .git", tool_delete_file("."))
+
+                # With .git, wildcard/dot clears all repo files while keeping .git intact
+                (Path(tmp) / ".git").mkdir()
+                (Path(tmp) / "extra.html").write_text("<p>hi</p>", encoding="utf-8")
                 self.assertIn("refusing to delete .git", tool_delete_file(".git"))
-                self.assertIn("refusing to delete workspace root", tool_delete_file("."))
-                res = tool_delete_file("old.txt")
-                self.assertTrue(res.startswith("OK:"))
+                res_all = tool_delete_file(".")
+                self.assertTrue(res_all.startswith("OK:"))
                 self.assertFalse((Path(tmp) / "old.txt").exists())
+                self.assertFalse((Path(tmp) / "extra.html").exists())
                 self.assertTrue((Path(tmp) / ".git").is_dir())
             finally:
                 os.chdir(old_cwd)
@@ -273,6 +281,8 @@ class TestTools(unittest.TestCase):
                 "проанализировать код из репозитория удалить все файлы и написать калькулятор на html+javascript"
             )
         )
+        self.assertIn("РУССКОМ", _language_rule("удали все файлы"))
+        self.assertEqual(_language_rule("delete all files"), "")
 
 
 class TestUI(unittest.TestCase):

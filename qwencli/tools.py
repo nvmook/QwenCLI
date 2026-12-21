@@ -104,13 +104,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "delete_file",
-            "description": "Delete a file or directory inside the workspace (never deletes .git).",
+            "description": "Delete a file or directory inside the workspace (pass '*' or '.' to delete all files in the git repo while keeping .git).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Relative or absolute path of the file or folder to delete.",
+                        "description": "Relative path of the file/folder to delete, or '*' to clear all repo files except .git.",
                     }
                 },
                 "required": ["path"],
@@ -244,14 +244,37 @@ def tool_write_file(path: str, content: str) -> str:
 def tool_delete_file(path: str) -> str:
     import shutil
 
-    if not path or not path.strip():
+    raw = (path or "").strip()
+    if not raw:
         return "Error: empty path."
     base = Path.cwd().resolve()
-    target = _resolve(path).resolve()
 
-    # Safety guards: never delete workspace root itself, anything outside workspace, or .git
-    if target == base:
-        return "Error: refusing to delete workspace root directory itself; delete individual files/subfolders instead."
+    # Wildcard / root clear ("*", ".", "./*"): safely delete all non-.git items inside a git repo
+    if raw in ("*", ".", "./*", ".\\*"):
+        if base == Path.home().resolve():
+            return "Error: refusing to clear user home directory."
+        if not (base / ".git").is_dir():
+            return "Error: refusing to bulk-clear a directory without .git; delete specific files instead."
+        if (base / "qwencli" / "__init__.py").is_file():
+            return "Error: refusing to bulk-clear QwenCLI's own installation directory."
+        removed: list[str] = []
+        for entry in sorted(base.iterdir()):
+            if entry.name == ".git":
+                continue
+            try:
+                if entry.is_dir():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+                removed.append(entry.name)
+            except OSError as exc:
+                return f"Error deleting {entry.name}: {exc}"
+        if not removed:
+            return "OK: repository is already empty (kept .git)."
+        return f"OK: deleted {len(removed)} item(s) in repository (kept .git): {', '.join(removed)}"
+
+    target = _resolve(raw).resolve()
+
     if target.name == ".git" or ".git" in target.parts:
         return "Error: refusing to delete .git repository metadata."
     try:
