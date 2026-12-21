@@ -81,7 +81,16 @@ def build_install_commands(gpu: GpuInfo, include_editable: bool = False) -> list
     cmds: list[list[str]] = []
     if gpu.has_nvidia:
         cmds.append(
-            [py, "-m", "pip", "install", "torch", "--index-url", PYTORCH_CUDA_INDEX]
+            [
+                py,
+                "-m",
+                "pip",
+                "install",
+                "--upgrade",
+                "torch",
+                "--index-url",
+                PYTORCH_CUDA_INDEX,
+            ]
         )
     else:
         cmds.append([py, "-m", "pip", "install", "torch"])

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from qwencli.agent import QwenAgent
+from qwencli.agent import QwenAgent, should_include_tools
 from qwencli.config import Config, load_config
 from qwencli.github import format_author, normalize_repo_url
 from qwencli.hf_backend import (
@@ -180,9 +180,14 @@ class TestUI(unittest.TestCase):
         self.assertIn("HF cuda", online)
 
     def test_spinner_frames_and_shimmer_gradient(self) -> None:
-        for ch in ("·", "✢", "✳", "∗", "✻", "✽"):
+        # Ensure U+2733 (green emoji on Windows) is NOT used
+        self.assertNotIn("✳", SPINNER_FRAMES)
+        for ch in ("·", "✢", "✶", "∗", "✻", "✽"):
             self.assertIn(ch, SPINNER_FRAMES)
         self.assertGreaterEqual(len(THINKING_VERBS), 20)
+
+        self.assertFalse(should_include_tools("привет"))
+        self.assertTrue(should_include_tools("прочитай main.py"))
 
         frame0 = render_shimmer_text("Thinking…", phase=0.0)
         frame5 = render_shimmer_text("Thinking…", phase=5.0)

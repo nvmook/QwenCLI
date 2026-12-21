@@ -269,6 +269,7 @@ class HuggingFaceQwenBackend:
         self._model: Any = None
         self._loaded_model_id: str = ""
         self._runtime_device: str = ""
+        self.last_load_note: str = ""
 
     @property
     def is_loaded(self) -> bool:
@@ -458,7 +459,7 @@ class HuggingFaceQwenBackend:
                     "dtype": dtype,
                     "low_cpu_mem_usage": True,
                     "use_safetensors": True,
-                    "attn_implementation": "eager",
+                    "attn_implementation": "sdpa",
                     **cache_kwargs,
                 }
                 if target_device == "cuda":
@@ -478,8 +479,9 @@ class HuggingFaceQwenBackend:
                         **model_kwargs,
                     )
                 except Exception as exc:
-                    # Fallback if a model ships .bin weights instead of .safetensors or hits triton
-                    if "safetensors" in str(exc).lower() or "triton" in str(exc).lower():
+                    # Fallback if a model ships .bin weights, rejects sdpa, or hits triton
+                    low = str(exc).lower()
+                    if any(k in low for k in ("safetensors", "triton", "sdpa", "attn")):
                         model_kwargs.pop("use_safetensors", None)
                         model_kwargs["attn_implementation"] = "eager"
                         self._model = AutoModelForCausalLM.from_pretrained(
@@ -494,6 +496,7 @@ class HuggingFaceQwenBackend:
                 self._model.eval()
                 self._loaded_model_id = self.model_id
                 self._runtime_device = target_device
+                self.last_load_note = note.strip()
                 return True, f"Loaded {self.model_id} on {target_device}{note}"
             except Exception as exc:
                 self.unload()

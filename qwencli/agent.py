@@ -33,6 +33,7 @@ from .ui import (
     classify_task_activity,
     clear_screen,
     enable_ansi,
+    move_to_chat_bottom,
     print_banner,
     print_error,
     print_info,
@@ -40,6 +41,7 @@ from .ui import (
     print_tool_call,
     print_tool_result,
     read_prompt_box,
+    reset_scroll_region,
 )
 
 SYSTEM_PROMPT = (
@@ -78,6 +80,26 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
 HELP_TEXT = "Commands:\n" + "\n".join(
     f"  {cmd:<14} {desc}" for cmd, desc in SLASH_COMMANDS
 )
+
+
+_TOOL_KEYWORDS = (
+    "file", "folder", "dir", "read", "write", "edit", "create", "delete", "run",
+    "cmd", "command", "shell", "terminal", "git", "search", "find", "grep",
+    "code", "script", "bug", "fix", "error", "test", "ls", "cat", "project",
+    "repo", "файл", "папк", "директор", "прочитай", "создай", "напиши", "измен",
+    "отредакт", "удал", "запусти", "команд", "терминал", "найди", "поиск", "код",
+    "скрипт", "баг", "ошибк", "почин", "исправ", "тест", "проект", "репо", "гит",
+)
+
+
+def should_include_tools(prompt: str) -> bool:
+    """Only inject JSON tool schemas when the prompt likely needs local tools."""
+    low = prompt.strip().lower()
+    if any(kw in low for kw in _TOOL_KEYWORDS):
+        return True
+    if any(sep in low for sep in ("/", "\\", ".py", ".js", ".ts", ".json", ".md", ".cs")):
+        return True
+    return len(low) >= 60
 
 
 def _summarize_args(name: str, args: dict[str, Any]) -> str:
@@ -333,6 +355,8 @@ class QwenAgent:
         self.has_chatted = True
         self.messages.append({"role": "user", "content": user_input})
         base_activity = classify_task_activity(user_input)
+        include_tools = should_include_tools(user_input)
+        shown_load_note = False
 
         for iteration in range(self.config.max_tool_iterations):
             started_stream = False
@@ -341,9 +365,12 @@ class QwenAgent:
             spinner.start()
 
             def _on_token(token: str) -> None:
-                nonlocal started_stream
+                nonlocal started_stream, shown_load_note
                 if not started_stream:
                     spinner.stop(print_summary=True)
+                    if not shown_load_note and self.backend.last_load_note:
+                        print_info(f"  ! {self.backend.last_load_note}")
+                        shown_load_note = True
                     sys.stdout.write(f"{FG_CORAL}●{RESET} ")
                     started_stream = True
                 sys.stdout.write(token)
@@ -352,7 +379,7 @@ class QwenAgent:
             try:
                 response = self.backend.generate_stream(
                     messages=self.messages,
-                    tools=self._active_tools(),
+                    tools=self._active_tools() if include_tools else None,
                     on_token=_on_token,
                 )
             finally:
@@ -439,35 +466,45 @@ class QwenAgent:
                         print_error(msg)
                     self.refresh_status()
 
-        while True:
-            try:
-                user_input = read_prompt_box(
-                    mode=self.config.mode,
-                    connected=self.ready,
-                    endpoint_label=self.status_label,
-                    on_cycle_mode=self.cycle_mode,
-                    history=self.history,
-                    commands=SLASH_COMMANDS,
-                    pin_bottom=self.has_chatted,
-                )
-            except KeyboardInterrupt:
-                print_info("\n(Ctrl+C pressed — type /exit to quit)")
-                continue
+        try:
+            while True:
+                try:
+                    user_input = read_prompt_box(
+                        mode=self.config.mode,
+                        connected=self.ready,
+                        endpoint_label=self.status_label,
+                        on_cycle_mode=self.cycle_mode,
+                        history=self.history,
+                        commands=SLASH_COMMANDS,
+                        pin_bottom=self.has_chatted,
+                    )
+                except KeyboardInterrupt:
+                    print_info("\n(Ctrl+C pressed — type /exit to quit)")
+                    continue
 
-            if user_input is None:
-                print_info("\nBye.")
-                return 0
-
-            stripped = user_input.strip()
-            if not stripped:
-                continue
-
-            if stripped.startswith("/") or stripped.lower() == "exit":
-                if not self.handle_command(stripped):
+                if user_input is None:
+                    print_info("\nBye.")
                     return 0
-                continue
 
-            self.ask_llm(stripped)
+                stripped = user_input.strip()
+                if not stripped:
+                    continue
+
+                if not self.has_chatted and sys.stdout.isatty():
+                    # Echo the first message in the chat area before pinning dock to bottom
+                    self.has_chatted = True
+                    move_to_chat_bottom()
+                if self.has_chatted and sys.stdout.isatty():
+                    print(f"> {stripped}")
+
+                if stripped.startswith("/") or stripped.lower() == "exit":
+                    if not self.handle_command(stripped):
+                        return 0
+                    continue
+
+                self.ask_llm(stripped)
+        finally:
+            reset_scroll_region()
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

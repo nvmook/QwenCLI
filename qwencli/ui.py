@@ -42,8 +42,8 @@ MASCOT_LINES = (
     "  ▘▘ ▝▝  ",
 )
 
-# Exact Claude Code pulsing starburst spinner (ping-pong with brief holds)
-SPINNER_FRAMES = ("·", "·", "✢", "✳", "∗", "✻", "✽", "✽", "✻", "∗", "✳", "✢")
+# Claude Code-style pulsing starburst spinner (pure text glyphs — avoids Windows green emoji for U+2733)
+SPINNER_FRAMES = ("·", "·", "✢", "✶", "∗", "✻", "✽", "✽", "✻", "∗", "✶", "✢")
 
 # Shimmer palette: terracotta/orange base -> warm near-white highlight
 SHIMMER_BASE_RGB = (217, 119, 87)       # #D97757
@@ -417,6 +417,62 @@ def term_height(default: int = 24) -> int:
         return default
 
 
+def _draw_bottom_dock(
+    text: str,
+    mode: str,
+    connected: bool,
+    status_label: str,
+    menu_lines: list[str] | None = None,
+) -> int:
+    """Draw the ONE persistent prompt box anchored at the bottom of the terminal.
+
+    Uses DECSTBM scroll region (rows 1..H-4) so chat messages NEVER appear below
+    the input box. Returns the total height of the dock area.
+    """
+    w = term_width()
+    h = term_height()
+    dock_rows = 4
+    chat_bottom = max(2, h - dock_rows)
+    top_row = chat_bottom + 1
+
+    # Save cursor, set scroll region to chat area above the dock
+    out: list[str] = [f"\x1b[1;{chat_bottom}r"]
+    out.append(f"\x1b[{top_row};1H\x1b[2K{rule_line(w)}")
+    out.append(f"\x1b[{top_row + 1};1H\x1b[2K{BOLD}{FG_WHITE}> {RESET}{text}")
+    out.append(f"\x1b[{top_row + 2};1H\x1b[2K{rule_line(w)}")
+    out.append(
+        f"\x1b[{top_row + 3};1H\x1b[2K{render_status_bar(mode, connected, status_label, w)}"
+    )
+
+    if menu_lines:
+        # Render slash-command popup just above the top rule inside the chat region
+        start_row = max(1, chat_bottom - len(menu_lines) + 1)
+        for i, mline in enumerate(menu_lines[:chat_bottom]):
+            out.append(f"\x1b[{start_row + i};1H\x1b[2K{mline}")
+
+    # Place cursor right after "> <text>" on the single bottom input line
+    out.append(f"\x1b[{top_row + 1};{3 + len(text)}H")
+    sys.stdout.write("".join(out))
+    sys.stdout.flush()
+    return top_row
+
+
+def reset_scroll_region() -> None:
+    """Restore full-screen terminal scroll region on exit."""
+    if sys.stdout.isatty():
+        sys.stdout.write("\x1b[r")
+        sys.stdout.flush()
+
+
+def move_to_chat_bottom() -> None:
+    """Move cursor to the last row of the scrollable chat region above the input dock."""
+    if sys.stdout.isatty():
+        h = term_height()
+        chat_bottom = max(2, h - 4)
+        sys.stdout.write(f"\x1b[1;{chat_bottom}r\x1b[{chat_bottom};1H\n")
+        sys.stdout.flush()
+
+
 def read_prompt_box(
     mode: str,
     connected: bool,
@@ -428,21 +484,16 @@ def read_prompt_box(
 ) -> str | None:
     """Draw the Claude Code-style prompt box and read one user line.
 
-    When `pin_bottom=True` (after the first message), anchors the prompt box
-    neatly at the bottom of the terminal instead of recreating boxes mid-screen.
+    - Supports live terminal resize (rules expand/shrink to full width automatically).
+    - When `pin_bottom=True` (after the first message), uses a single persistent
+      bottom-anchored dock with a DECSTBM scroll region so messages stay strictly
+      above the input bar.
     """
     w = term_width()
-    if pin_bottom and sys.stdout.isatty() and os.name == "nt":
-        rows = term_height()
-        # Reserve 4 rows at bottom: top rule, prompt line, bottom rule, status bar
-        top_row = max(1, rows - 3)
-        sys.stdout.write(f"\x1b[{top_row};1H\x1b[2K{rule_line(w)}\n")
-        sys.stdout.flush()
-    else:
-        print(rule_line(w))
 
     # Non-interactive fallback (pipes / redirected stdin / non-Windows simple mode)
     if not sys.stdin.isatty() or os.name != "nt":
+        print(rule_line(w))
         sys.stdout.write(f"{BOLD}{FG_WHITE}> {RESET}")
         sys.stdout.flush()
         print("\n" + rule_line(w))
@@ -453,6 +504,7 @@ def read_prompt_box(
             return None
 
     import msvcrt
+    import time
 
     buf: list[str] = []
     hist = history if history is not None else []
@@ -461,9 +513,135 @@ def read_prompt_box(
     current_mode = mode
     menu_idx = 0
     rendered_menu_lines = 0
+    last_size = (term_width(), term_height())
 
     def _current_matches() -> list[tuple[str, str]]:
         return filter_commands("".join(buf), cmd_list)
+
+    if pin_bottom:
+        def _refresh_dock(show_menu: bool = True) -> None:
+            nonlocal menu_idx, rendered_menu_lines
+            text = "".join(buf)
+            matches = _current_matches() if show_menu else []
+            if matches:
+                menu_idx = max(0, min(menu_idx, len(matches) - 1))
+                m_lines = render_command_menu(matches, menu_idx, max_visible=8, width=term_width())
+            else:
+                menu_idx = 0
+                m_lines = []
+            # Erase old popup rows if it shrank or closed
+            if rendered_menu_lines > len(m_lines):
+                chat_bottom = max(2, term_height() - 4)
+                clear_start = max(1, chat_bottom - rendered_menu_lines + 1)
+                clear_end = max(1, chat_bottom - len(m_lines))
+                clr = [f"\x1b[{r};1H\x1b[2K" for r in range(clear_start, clear_end + 1)]
+                sys.stdout.write("".join(clr))
+            rendered_menu_lines = len(m_lines)
+            _draw_bottom_dock(text, current_mode, connected, endpoint_label, m_lines)
+
+        def _clear_and_commit() -> None:
+            nonlocal rendered_menu_lines
+            chat_bottom = max(2, term_height() - 4)
+            if rendered_menu_lines > 0:
+                clear_start = max(1, chat_bottom - rendered_menu_lines + 1)
+                clr = [f"\x1b[{r};1H\x1b[2K" for r in range(clear_start, chat_bottom + 1)]
+                sys.stdout.write("".join(clr))
+                rendered_menu_lines = 0
+            # Keep the dock empty right below while the message prints above
+            _draw_bottom_dock("", current_mode, connected, endpoint_label, None)
+            move_to_chat_bottom()
+
+        _refresh_dock(show_menu=False)
+
+        while True:
+            if not msvcrt.kbhit():
+                now_size = (term_width(), term_height())
+                if now_size != last_size:
+                    last_size = now_size
+                    _refresh_dock(show_menu=bool(_current_matches()))
+                time.sleep(0.05)
+                continue
+
+            ch = msvcrt.getwch()
+
+            if ch == "\x03":
+                _clear_and_commit()
+                raise KeyboardInterrupt
+
+            if ch == "\x04":
+                _clear_and_commit()
+                return None
+
+            if ch in ("\r", "\n"):
+                matches = _current_matches()
+                if matches and "".join(buf).strip() != matches[menu_idx][0]:
+                    buf = list(matches[menu_idx][0])
+                result = "".join(buf)
+                _clear_and_commit()
+                if result.strip() and (not hist or hist[-1] != result):
+                    hist.append(result)
+                return result
+
+            if ch == "\t":
+                matches = _current_matches()
+                if matches:
+                    buf = list(matches[menu_idx][0] + " ")
+                    _refresh_dock(show_menu=True)
+                continue
+
+            if ch == "\x08":
+                if buf:
+                    buf.pop()
+                    menu_idx = 0
+                    _refresh_dock(show_menu=True)
+                continue
+
+            if ch == "\x1b":
+                seq = ""
+                while msvcrt.kbhit():
+                    seq += msvcrt.getwch()
+                if seq == "[Z":
+                    current_mode = on_cycle_mode()
+                    _refresh_dock(show_menu=bool(_current_matches()))
+                elif not seq and _current_matches():
+                    _refresh_dock(show_menu=False)
+                continue
+
+            if ch in ("\x00", "\xe0"):
+                key = msvcrt.getwch()
+                matches = _current_matches()
+                if key == "H":
+                    if matches:
+                        menu_idx = (menu_idx - 1) % len(matches)
+                        _refresh_dock(show_menu=True)
+                    elif hist and hist_idx > 0:
+                        hist_idx -= 1
+                        buf = list(hist[hist_idx])
+                        _refresh_dock(show_menu=True)
+                elif key == "P":
+                    if matches:
+                        menu_idx = (menu_idx + 1) % len(matches)
+                        _refresh_dock(show_menu=True)
+                    elif hist_idx < len(hist) - 1:
+                        hist_idx += 1
+                        buf = list(hist[hist_idx])
+                        _refresh_dock(show_menu=True)
+                    else:
+                        hist_idx = len(hist)
+                        buf = []
+                        _refresh_dock(show_menu=True)
+                elif key == "\x0f":
+                    current_mode = on_cycle_mode()
+                    _refresh_dock(show_menu=bool(_current_matches()))
+                continue
+
+            if ch.isprintable():
+                buf.append(ch)
+                menu_idx = 0
+                _refresh_dock(show_menu="".join(buf).startswith("/"))
+
+    # Initial welcome screen prompt (top rule directly under header, live resize supported)
+    print(rule_line(w))
 
     def _write_below(show_menu: bool = True) -> None:
         nonlocal rendered_menu_lines, menu_idx
@@ -476,9 +654,7 @@ def read_prompt_box(
             menu_idx = 0
             menu_lines = []
 
-        # Clear previously rendered area below the prompt line
-        prev_total = rendered_menu_lines + 1  # bottom rule + menu/status
-        # Move to start of line directly below prompt (the bottom rule)
+        prev_total = rendered_menu_lines + 1
         out: list[str] = ["\x1b[1B\r"]
         new_lines = [rule_line(term_width())]
         if menu_lines:
@@ -489,22 +665,26 @@ def read_prompt_box(
         for line in new_lines:
             out.append(f"\x1b[2K{line}\n")
 
-        # Erase any leftover lines from a taller previous menu
         extra = prev_total - len(new_lines)
         for _ in range(max(0, extra)):
             out.append("\x1b[2K\n")
 
         total_down = len(new_lines) + max(0, extra)
         rendered_menu_lines = len(new_lines)
-        # Move cursor back up to the prompt line right after "> <text>"
         out.append(f"\x1b[{total_down + 1}A\r\x1b[{2 + len(text)}C")
         sys.stdout.write("".join(out))
         sys.stdout.flush()
 
+    def _redraw_initial_top_and_prompt() -> None:
+        text = "".join(buf)
+        # Redraw top rule (1 line above), prompt line, and below area
+        sys.stdout.write(f"\x1b[1A\r\x1b[2K{rule_line(term_width())}\x1b[1B\r\x1b[2K{BOLD}{FG_WHITE}> {RESET}{text}")
+        sys.stdout.flush()
+        _write_below(show_menu=bool(_current_matches()))
+
     def _clear_below_and_finish() -> None:
         nonlocal rendered_menu_lines
         out: list[str] = ["\x1b[1B\r"]
-        # Keep the bottom rule, clear menu/status below it
         out.append(f"\x1b[2K{rule_line(term_width())}\n")
         for _ in range(max(0, rendered_menu_lines - 1)):
             out.append("\x1b[2K\n")
@@ -520,29 +700,32 @@ def read_prompt_box(
         sys.stdout.flush()
         _write_below(show_menu=True)
 
-    # Initial draw: prompt line + bottom rule + status bar
     sys.stdout.write(f"{BOLD}{FG_WHITE}> {RESET}")
     sys.stdout.flush()
     _write_below(show_menu=False)
 
     while True:
+        if not msvcrt.kbhit():
+            now_size = (term_width(), term_height())
+            if now_size != last_size:
+                last_size = now_size
+                _redraw_initial_top_and_prompt()
+            time.sleep(0.05)
+            continue
+
         ch = msvcrt.getwch()
 
-        # Ctrl+C
         if ch == "\x03":
             _clear_below_and_finish()
             raise KeyboardInterrupt
 
-        # Ctrl+D
         if ch == "\x04":
             _clear_below_and_finish()
             return None
 
-        # Enter
         if ch in ("\r", "\n"):
             matches = _current_matches()
             if matches and "".join(buf).strip() != matches[menu_idx][0]:
-                # Accept highlighted command immediately when user pressed Enter in picker
                 chosen = matches[menu_idx][0]
                 buf = list(chosen)
                 sys.stdout.write(f"\r\x1b[2K{BOLD}{FG_WHITE}> {RESET}{chosen}")
@@ -553,7 +736,6 @@ def read_prompt_box(
                 hist.append(result)
             return result
 
-        # Tab: autocomplete highlighted slash command
         if ch == "\t":
             matches = _current_matches()
             if matches:
@@ -562,7 +744,6 @@ def read_prompt_box(
                 _redraw_prompt_and_below()
             continue
 
-        # Backspace
         if ch == "\x08":
             if buf:
                 buf.pop()
@@ -570,7 +751,6 @@ def read_prompt_box(
                 _redraw_prompt_and_below()
             continue
 
-        # Escape / Shift+Tab (ESC [ Z)
         if ch == "\x1b":
             seq = ""
             while msvcrt.kbhit():
@@ -579,15 +759,13 @@ def read_prompt_box(
                 current_mode = on_cycle_mode()
                 _write_below(show_menu=True)
             elif not seq and _current_matches():
-                # Plain Esc dismisses the menu by showing status bar
                 _write_below(show_menu=False)
             continue
 
-        # Special keys prefix (arrows, Shift+Tab on some Windows terminals)
         if ch in ("\x00", "\xe0"):
             key = msvcrt.getwch()
             matches = _current_matches()
-            if key == "H":  # Up arrow
+            if key == "H":
                 if matches:
                     menu_idx = (menu_idx - 1) % len(matches)
                     _write_below(show_menu=True)
@@ -595,7 +773,7 @@ def read_prompt_box(
                     hist_idx -= 1
                     buf = list(hist[hist_idx])
                     _redraw_prompt_and_below()
-            elif key == "P":  # Down arrow
+            elif key == "P":
                 if matches:
                     menu_idx = (menu_idx + 1) % len(matches)
                     _write_below(show_menu=True)
@@ -607,12 +785,11 @@ def read_prompt_box(
                     hist_idx = len(hist)
                     buf = []
                     _redraw_prompt_and_below()
-            elif key == "\x0f":  # Shift+Tab scancode 0x0F
+            elif key == "\x0f":
                 current_mode = on_cycle_mode()
                 _write_below(show_menu=True)
             continue
 
-        # Regular printable character
         if ch.isprintable():
             buf.append(ch)
             menu_idx = 0
