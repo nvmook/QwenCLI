@@ -831,6 +831,32 @@ def print_success(message: str) -> None:
     _emit(f"{FG_GREEN}✓ {message}{RESET}")
 
 
+def format_ai_push_message(
+    files_changed: int,
+    insertions: int,
+    deletions: int,
+    user_text: str = "",
+) -> str:
+    """Format an AI-voiced push summary: `● Запушил изменения · X files changed +N -Z`."""
+    has_cyrillic = any("а" <= ch.lower() <= "я" or ch.lower() == "ё" for ch in user_text)
+    lead = "Запушил изменения" if (has_cyrillic or not user_text.strip()) else "Pushed changes"
+    fword = "file" if files_changed == 1 else "files"
+    return (
+        f"{FG_CORAL}●{RESET} {FG_WHITE}{lead}{RESET} "
+        f"{FG_GRAY}{files_changed} {fword} changed{RESET} "
+        f"{FG_GREEN}+{insertions}{RESET} {FG_RED}-{deletions}{RESET}"
+    )
+
+
+def print_ai_push(
+    files_changed: int,
+    insertions: int,
+    deletions: int,
+    user_text: str = "",
+) -> None:
+    _emit(format_ai_push_message(files_changed, insertions, deletions, user_text))
+
+
 def read_prompt_box(
     mode: str,
     connected: bool,

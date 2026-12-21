@@ -43,6 +43,7 @@ from .ui import (
     ThinkingSpinner,
     classify_task_activity,
     enable_ansi,
+    print_ai_push,
     print_banner,
     print_error,
     print_info,
@@ -475,13 +476,19 @@ class QwenAgent:
 
         if cmd == "/push":
             commit_msg = arg or self._generate_commit_message()
-            ok, msg = commit_and_push_as_author(
+            ok, msg, stats = commit_and_push_as_author(
                 message=commit_msg,
                 author_name=self.config.git_author_name,
                 author_email=self.config.git_author_email,
             )
             if ok:
-                print_success(f'{msg} ("{commit_msg}")')
+                last_user = self.history[-1] if self.history else arg
+                print_ai_push(
+                    stats.files_changed,
+                    stats.insertions,
+                    stats.deletions,
+                    user_text=last_user,
+                )
             else:
                 print_error(msg)
             return True
@@ -542,7 +549,7 @@ class QwenAgent:
             return fallback
         return clean_generated_commit_message(resp.content, fallback=fallback)
 
-    def _maybe_post_turn_push(self) -> None:
+    def _maybe_post_turn_push(self, user_text: str = "") -> None:
         """Handle GitHub push after task completion according to turbo/request/strict mode."""
         if self.config.mode == "strict":
             return
@@ -557,16 +564,20 @@ class QwenAgent:
                 return
 
         commit_msg = self._generate_commit_message()
-        ok, msg = commit_and_push_as_author(
+        ok, msg, stats = commit_and_push_as_author(
             message=commit_msg,
             author_name=self.config.git_author_name,
             author_email=self.config.git_author_email,
         )
-        prefix = "[turbo] " if self.config.mode == "turbo" else ""
         if ok:
-            print_success(f'{prefix}{msg} ("{commit_msg}")')
+            print_ai_push(
+                stats.files_changed,
+                stats.insertions,
+                stats.deletions,
+                user_text=user_text,
+            )
         else:
-            print_error(f"{prefix}{msg}")
+            print_error(msg)
 
     def ask_llm(self, user_input: str) -> None:
         self.has_chatted = True
@@ -700,7 +711,7 @@ class QwenAgent:
                     continue
 
                 if wrote_or_ran_tool:
-                    self._maybe_post_turn_push()
+                    self._maybe_post_turn_push(user_input)
                 return
 
             for tc in response.tool_calls:

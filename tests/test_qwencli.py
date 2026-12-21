@@ -16,6 +16,7 @@ from qwencli.github import (
     extract_repo_name,
     format_author,
     normalize_repo_url,
+    parse_numstat,
 )
 from qwencli.hf_backend import (
     DEFAULT_HF_MODEL,
@@ -49,7 +50,9 @@ from qwencli.ui import (
     ANSI_RE,
     ChatScreen,
     FG_CORAL,
+    FG_GREEN,
     FG_PURPLE,
+    FG_RED,
     RESET,
     SHIMMER_BASE_RGB,
     SPINNER_FRAMES,
@@ -58,6 +61,7 @@ from qwencli.ui import (
     classify_task_activity,
     clip_visible_lines,
     filter_commands,
+    format_ai_push_message,
     render_command_menu,
     render_header,
     render_shimmer_text,
@@ -490,14 +494,29 @@ class TestGitHub(unittest.TestCase):
                 check=True,
                 capture_output=True,
             )
-            (work / "test.md").write_text("Test.", encoding="utf-8")
-            ok, msg = commit_and_push_as_author(
+            (work / "test.md").write_text("Test.\nLine 2\n", encoding="utf-8")
+            ok, msg, stats = commit_and_push_as_author(
                 "add test.md",
                 author_name="QwenCLI",
                 author_email="123+qwencli[bot]@users.noreply.github.com",
                 cwd=work,
             )
             self.assertTrue(ok, msg)
+            self.assertEqual(stats.files_changed, 1)
+            self.assertEqual(stats.insertions, 2)
+            self.assertEqual(stats.deletions, 0)
+
+            push_ui = format_ai_push_message(
+                stats.files_changed, stats.insertions, stats.deletions, "создай файл"
+            )
+            self.assertIn(FG_GREEN + "+2", push_ui)
+            self.assertIn(FG_RED + "-0", push_ui)
+            self.assertEqual(
+                _strip_ansi(push_ui),
+                "● Запушил изменения 1 file changed +2 -0",
+            )
+            parsed = parse_numstat("84\t5\tindex.html\n0\t12\told.py\n")
+            self.assertEqual((parsed.files_changed, parsed.insertions, parsed.deletions), (2, 84, 17))
             log = subprocess.run(
                 ["git", "log", "-n", "1", "--pretty=format:%an <%ae> | %cn <%ce>"],
                 cwd=work,

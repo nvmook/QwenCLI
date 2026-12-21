@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Tuple
 
@@ -356,6 +357,39 @@ def launch_github_bot_creator(app_name: str = "QwenCLI") -> tuple[bool, str]:
         return False, f"Failed to open browser helper: {exc}"
 
 
+@dataclass
+class DiffStats:
+    files_changed: int = 0
+    insertions: int = 0
+    deletions: int = 0
+
+
+def parse_numstat(numstat_output: str) -> DiffStats:
+    """Parse `git diff --cached --numstat` output into files_changed, +insertions, -deletions."""
+    files = 0
+    ins = 0
+    dels = 0
+    for raw in numstat_output.splitlines():
+        parts = raw.split("\t")
+        if len(parts) < 3:
+            continue
+        files += 1
+        a, d = parts[0].strip(), parts[1].strip()
+        if a.isdigit():
+            ins += int(a)
+        if d.isdigit():
+            dels += int(d)
+    return DiffStats(files_changed=files, insertions=ins, deletions=dels)
+
+
+def get_staged_diff_stats(cwd: Path | None = None) -> DiffStats:
+    """Return staged diff stats (`files_changed`, `insertions`, `deletions`)."""
+    code, out = _run_git(["diff", "--cached", "--numstat"], cwd=cwd)
+    if code != 0:
+        return DiffStats()
+    return parse_numstat(out)
+
+
 def commit_and_push_as_author(
     message: str,
     author_name: str = DEFAULT_COMMIT_AUTHOR_NAME,
@@ -363,25 +397,35 @@ def commit_and_push_as_author(
     remote: str = "origin",
     branch: str = "HEAD",
     cwd: Path | None = None,
-) -> Tuple[bool, str]:
-    """Stage all changes, commit with the configured author, and push to GitHub."""
+) -> Tuple[bool, str, DiffStats]:
+    """Stage all changes, compute diff stats, commit, and push to GitHub."""
     work = (cwd or Path.cwd()).resolve()
     if work == Path.home().resolve():
-        return False, "Refusing to run git add -A in home folder. Use /github <owner/repo> first."
+        return (
+            False,
+            "Refusing to run git add -A in home folder. Use /github <owner/repo> first.",
+            DiffStats(),
+        )
     if not is_git_repo(work):
-        return False, "Current directory is not a git repository. Use /github <owner/repo> first."
+        return (
+            False,
+            "Current directory is not a git repository. Use /github <owner/repo> first.",
+            DiffStats(),
+        )
 
     code, out = _run_git(["add", "-A"], cwd=work)
     if code != 0:
-        return False, f"git add failed: {out}"
+        return False, f"git add failed: {out}", DiffStats()
 
     status_code, status_out = _run_git(["status", "--porcelain"], cwd=work)
     if status_code == 0 and not status_out.strip():
-        return False, "No changes to commit."
+        return False, "No changes to commit.", DiffStats()
+
+    stats = get_staged_diff_stats(cwd=work)
 
     author_name, author_email = resolve_github_identity(author_name, author_email)
     author = format_author(author_name, author_email)
-    commit_msg = message.strip() or "Update via QwenCLI"
+    commit_msg = message.strip() or "Update project files"
     code, out = _run_git(
         [
             "-c",
@@ -396,13 +440,13 @@ def commit_and_push_as_author(
         cwd=work,
     )
     if code != 0:
-        return False, f"git commit failed: {out}"
+        return False, f"git commit failed: {out}", stats
 
     push_code, push_out = _run_git(["push", "-u", remote, branch], cwd=work, timeout=60)
     if push_code != 0:
         hint = ""
         if shutil.which("gh"):
             hint = " (check `gh auth status`)"
-        return False, f"Committed as {author}, but push failed: {push_out}{hint}"
+        return False, f"Push failed: {push_out}{hint}", stats
 
-    return True, f"Committed as {author} and pushed to {remote}/{branch}."
+    return True, commit_msg, stats
