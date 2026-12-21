@@ -215,6 +215,132 @@ def safe_width(default: int = 80) -> int:
     return max(20, term_width(default) - 1)
 
 
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_BOLD_RE = re.compile(r"\*\*([^\*\n]+)\*\*")
+_HEADING_RE = re.compile(r"^(#{1,4})\s+(.*)$")
+
+_CODE_KEYWORDS = {
+    "def", "class", "return", "if", "elif", "else", "for", "while", "try", "except",
+    "finally", "with", "as", "import", "from", "raise", "yield", "async", "await",
+    "True", "False", "None", "and", "or", "not", "in", "is", "lambda", "pass", "break",
+    "continue", "function", "const", "let", "var", "new", "switch", "case", "default",
+    "typeof", "export", "public", "private", "static", "void", "int", "string", "bool",
+}
+
+_TOKEN_SYNTAX_RE = re.compile(
+    r"(?P<comment>#.*$|//.*$)"
+    r"|(?P<string>\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')"
+    r"|(?P<tag></?[a-zA-Z][a-zA-Z0-9:-]*|/?>)"
+    r"|(?P<word>\b[a-zA-Z_][a-zA-Z0-9_]*\b)"
+    r"|(?P<number>\b\d+(?:\.\d+)?\b)"
+)
+
+
+def _highlight_code_line(line: str) -> str:
+    """Apply lightweight, readable Truecolor syntax highlighting to one code line."""
+    if not line:
+        return ""
+
+    def _repl(m: re.Match[str]) -> str:
+        if m.group("comment") is not None:
+            return f"{FG_GRAY}{m.group('comment')}{RESET}{FG_WHITE}"
+        if m.group("string") is not None:
+            return f"{FG_GREEN}{m.group('string')}{RESET}{FG_WHITE}"
+        if m.group("tag") is not None:
+            return f"{FG_PURPLE}{m.group('tag')}{RESET}{FG_WHITE}"
+        if m.group("word") is not None:
+            w = m.group("word")
+            if w in _CODE_KEYWORDS:
+                return f"{FG_LAVENDER}{w}{RESET}{FG_WHITE}"
+            return w
+        if m.group("number") is not None:
+            return f"{FG_CYAN}{m.group('number')}{RESET}{FG_WHITE}"
+        return m.group(0)
+
+    return f"{FG_WHITE}{_TOKEN_SYNTAX_RE.sub(_repl, line)}{RESET}"
+
+
+def _format_inline_markdown(line: str) -> str:
+    """Render headings, **bold**, and `inline code` without raw markdown wrappers."""
+    stripped = line.lstrip()
+    hm = _HEADING_RE.match(stripped)
+    if hm:
+        title = hm.group(2).strip()
+        title = _INLINE_CODE_RE.sub(f"{FG_LAVENDER}\\1{RESET}{BOLD}{FG_LAVENDER}", title)
+        return f"{BOLD}{FG_LAVENDER}{title}{RESET}"
+
+    out = f"{FG_WHITE}{line}{RESET}"
+    out = _BOLD_RE.sub(f"{BOLD}{FG_WHITE}\\1{RESET}{FG_WHITE}", out)
+    out = _INLINE_CODE_RE.sub(f"{FG_LAVENDER}\\1{RESET}{FG_WHITE}", out)
+    return out
+
+
+def format_markdown_block(
+    text: str,
+    in_progress: bool = False,
+    bullet_prefix: str = f"{FG_CORAL}●{RESET} ",
+) -> list[str]:
+    """Convert Markdown text (including ```lang ... ``` code blocks) into styled TUI lines."""
+    if not text:
+        return [bullet_prefix.rstrip()] if in_progress else []
+
+    raw_lines = text.split("\n")
+    out: list[str] = []
+    in_code = False
+    code_lang = ""
+    emitted_first = False
+
+    def _push_prose(formatted: str) -> None:
+        nonlocal emitted_first
+        if not emitted_first:
+            out.append(f"{bullet_prefix}{formatted}")
+            emitted_first = True
+        else:
+            out.append(f"  {formatted}")
+
+    for idx, rline in enumerate(raw_lines):
+        is_last = idx == len(raw_lines) - 1
+        trimmed = rline.strip()
+
+        if not in_code:
+            # While streaming, hide an unfinished opening fence like "`" or "``" or "```py" until newline
+            if in_progress and is_last and trimmed.startswith("`") and (
+                trimmed in ("`", "``") or trimmed.startswith("```")
+            ):
+                if not emitted_first:
+                    out.append(bullet_prefix.rstrip())
+                continue
+
+            if trimmed.startswith("```"):
+                code_lang = trimmed[3:].strip() or "code"
+                header = f"{FG_RULE}╭─{RESET} {FG_LAVENDER}{code_lang}{RESET}"
+                _push_prose(header)
+                in_code = True
+                continue
+
+            if not trimmed and not emitted_first:
+                continue
+
+            _push_prose(_format_inline_markdown(rline) if trimmed else "")
+        else:
+            # Inside a fenced code block
+            if in_progress and is_last and trimmed in ("`", "``", "```"):
+                continue
+
+            if trimmed.startswith("```"):
+                out.append(f"  {FG_RULE}╰{'─' * 20}{RESET}")
+                in_code = False
+                code_lang = ""
+                continue
+
+            out.append(f"  {FG_RULE}│{RESET} {_highlight_code_line(rline)}")
+
+    if in_code and not in_progress:
+        out.append(f"  {FG_RULE}╰{'─' * 20}{RESET}")
+
+    return out
+
+
 def visible_len(text: str) -> int:
     return len(ANSI_RE.sub("", text))
 
@@ -457,6 +583,8 @@ class ChatScreen:
         self.menu_lines: list[str] = []
         self.lines: list[str] = []
         self.streaming_line: str | None = None
+        self._stream_raw: str | None = None
+        self._stream_prefix: str = f"{FG_CORAL}●{RESET} "
         self._stream_start_idx: int | None = None
         self.transient_line: str = ""  # active spinner or single download progress bar
         self._saved_title: str = ""
@@ -472,6 +600,7 @@ class ChatScreen:
             self.pin_bottom = False
             self.lines = render_header(model=model, cwd=cwd).split("\n")
             self.streaming_line = None
+            self._stream_raw = None
             self.transient_line = ""
             self.menu_lines = []
             self.input_text = ""
@@ -509,6 +638,7 @@ class ChatScreen:
             self.pin_bottom = False
             self.lines = render_header(model=model, cwd=cwd).split("\n")
             self.streaming_line = None
+            self._stream_raw = None
             self.transient_line = ""
             self.menu_lines = []
             self.input_text = ""
@@ -551,43 +681,38 @@ class ChatScreen:
     def start_stream(self, prefix: str = f"{FG_CORAL}●{RESET} ") -> None:
         with self._lock:
             self._stream_start_idx = len(self.lines)
+            self._stream_prefix = prefix
+            self._stream_raw = ""
             self.streaming_line = prefix
             self.render()
 
     def append_stream(self, token: str) -> None:
         with self._lock:
-            if self.streaming_line is None:
+            if self._stream_raw is None:
                 self._stream_start_idx = len(self.lines)
-                self.streaming_line = f"{FG_CORAL}●{RESET} "
-            parts = token.split("\n")
-            self.streaming_line += parts[0]
-            for extra in parts[1:]:
-                self.lines.append(self.streaming_line)
-                self.streaming_line = f"  {extra}"
+                self._stream_prefix = f"{FG_CORAL}●{RESET} "
+                self._stream_raw = ""
+            self._stream_raw += token
+            self.streaming_line = self._stream_raw
             self.render()
 
     def finish_stream(self, cleaned_text: str | None = None) -> None:
         with self._lock:
-            if cleaned_text is not None and self._stream_start_idx is not None:
-                # Replace raw streamed lines (which may have contained tool-call JSON) with clean text
+            raw_to_commit = self._stream_raw if cleaned_text is None else cleaned_text
+            if self._stream_start_idx is not None:
                 del self.lines[self._stream_start_idx :]
-                self.streaming_line = None
-                self._stream_start_idx = None
-                stripped = cleaned_text.strip()
-                if stripped:
-                    sub_lines = stripped.split("\n")
-                    self.lines.append(f"{FG_CORAL}●{RESET} {sub_lines[0]}")
-                    for extra in sub_lines[1:]:
-                        self.lines.append(f"  {extra}")
-                    self.lines.append("")
-                self.render()
-                return
-
-            if self.streaming_line is not None:
-                self.lines.append(self.streaming_line)
-                self.streaming_line = None
+            self._stream_raw = None
+            self.streaming_line = None
             self._stream_start_idx = None
-            self.lines.append("")
+
+            if raw_to_commit and raw_to_commit.strip():
+                rendered = format_markdown_block(
+                    raw_to_commit.strip(),
+                    in_progress=False,
+                    bullet_prefix=self._stream_prefix,
+                )
+                self.lines.extend(rendered)
+                self.lines.append("")
             self.render()
 
     def set_transient(self, text: str) -> None:
@@ -658,7 +783,15 @@ class ChatScreen:
             chat_capacity = max(1, h - dock_height)
 
             all_chat = list(self.lines)
-            if self.streaming_line is not None:
+            if self._stream_raw is not None:
+                all_chat.extend(
+                    format_markdown_block(
+                        self._stream_raw,
+                        in_progress=True,
+                        bullet_prefix=self._stream_prefix,
+                    )
+                )
+            elif self.streaming_line is not None:
                 all_chat.append(self.streaming_line)
             if self.transient_line:
                 all_chat.append(self.transient_line)

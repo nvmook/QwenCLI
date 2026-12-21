@@ -620,6 +620,7 @@ class QwenAgent:
         wrote_or_ran_tool = False
 
         for iteration in range(self.config.max_tool_iterations):
+            iter_screen_mark = len(SCREEN.lines) if SCREEN.active else 0
             started_stream = False
             suppress_raw_tool = False
             lead_buf = ""
@@ -721,17 +722,21 @@ class QwenAgent:
             if not response.tool_calls:
                 # Self-correction: if the user asked to create/modify/delete files, no write tool
                 # has been called yet, and the model dumped code/text instead of calling tools,
-                # nudge it once to actually execute the filesystem changes!
+                # nudge it once to actually execute ALL filesystem changes!
                 if needs_write and not wrote_or_ran_tool and not nudged_for_write:
                     nudged_for_write = True
+                    if SCREEN.active and iter_screen_mark <= len(SCREEN.lines):
+                        with SCREEN._lock:
+                            del SCREEN.lines[iter_screen_mark:]
+                            SCREEN.render()
                     self.messages.append(
                         {
                             "role": "user",
                             "content": (
-                                "You have NOT modified any files on disk yet. "
-                                "Call the required tools (`delete_file`, `write_file`, `edit_file`) "
-                                "right now so the changes actually exist in the repository. "
-                                "Do NOT tell the user to save files manually."
+                                "You printed code in chat instead of saving files on disk! "
+                                "Call `write_file` / `edit_file` / `delete_file` right now for EVERY file "
+                                "that needs to be created or updated (e.g. HTML, CSS, JS, Python) so all "
+                                "files actually exist in the repository."
                             ),
                         }
                     )

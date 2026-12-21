@@ -63,6 +63,7 @@ from qwencli.ui import (
     clip_visible_lines,
     filter_commands,
     format_ai_push_message,
+    format_markdown_block,
     render_command_menu,
     render_header,
     render_shimmer_text,
@@ -374,9 +375,31 @@ class TestUI(unittest.TestCase):
         scr.append_stream("Привет")
         scr.append_stream("!\nЧем помочь?")
         scr.finish_stream()
-        self.assertIn("● Привет!", scr.lines)
-        self.assertIn("  Чем помочь?", scr.lines)
+        plain_lines = [_strip_ansi(l) for l in scr.lines]
+        self.assertIn("● Привет!", plain_lines)
+        self.assertIn("  Чем помочь?", plain_lines)
         self.assertIsNone(scr.streaming_line)
+
+    def test_markdown_code_blocks_and_inline_wrappers(self) -> None:
+        md = (
+            "Вот **готовый** файл `calc.py`:\n"
+            "```python\n"
+            "def add(a, b):\n"
+            "    return a + b  # sum\n"
+            "```\n"
+            "Готово!"
+        )
+        rendered = format_markdown_block(md, in_progress=False, bullet_prefix="● ")
+        plain = "\n".join(_strip_ansi(line) for line in rendered)
+        # Raw ``` wrappers and `backticks` / **asterisks** must NOT appear in rendered output!
+        self.assertNotIn("```", plain)
+        self.assertNotIn("**", plain)
+        self.assertNotIn("`calc.py`", plain)
+        self.assertIn("Вот готовый файл calc.py:", plain)
+        self.assertIn("╭─ python", plain)
+        self.assertIn("│ def add(a, b):", plain)
+        self.assertIn("╰────────────────────", plain)
+        self.assertIn("Готово!", plain)
 
     def test_win_key_classifier_shift_tab_vs_tab(self) -> None:
         # VK_TAB (0x09) + SHIFT_PRESSED (0x0010) => shift_tab
