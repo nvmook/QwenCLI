@@ -35,10 +35,14 @@ from qwencli.tools import (
 )
 from qwencli.ui import (
     ANSI_RE,
+    ChatScreen,
+    FG_CORAL,
+    RESET,
     SPINNER_FRAMES,
     THINKING_VERBS,
     ThinkingSpinner,
     classify_task_activity,
+    clip_visible_lines,
     filter_commands,
     render_command_menu,
     render_header,
@@ -47,6 +51,7 @@ from qwencli.ui import (
     rule_line,
     safe_width,
     term_width,
+    wrap_ansi_line,
 )
 
 
@@ -223,6 +228,29 @@ class TestUI(unittest.TestCase):
         self.assertIsInstance(missing, list)
         if not had_torch:
             self.assertNotIn("torch", sys.modules)
+
+    def test_wrap_and_clip_hide_overflow_without_scrolling(self) -> None:
+        colored = f"{FG_CORAL}abcdefghijklmno{RESET}"
+        chunks = wrap_ansi_line(colored, 10)
+        self.assertEqual([_strip_ansi(c) for c in chunks], ["abcdefghij", "klmno"])
+
+        many = [f"msg {i}" for i in range(20)]
+        visible = clip_visible_lines(many, max_width=40, max_rows=5)
+        self.assertEqual(visible, ["msg 15", "msg 16", "msg 17", "msg 18", "msg 19"])
+
+    def test_chat_screen_streaming_and_transient(self) -> None:
+        scr = ChatScreen()
+        scr.append("> привет")
+        scr.set_transient("* Baking...")
+        self.assertEqual(scr.transient_line, "* Baking...")
+        scr.set_transient("")
+        scr.start_stream("● ")
+        scr.append_stream("Привет")
+        scr.append_stream("!\nЧем помочь?")
+        scr.finish_stream()
+        self.assertIn("● Привет!", scr.lines)
+        self.assertIn("  Чем помочь?", scr.lines)
+        self.assertIsNone(scr.streaming_line)
 
     def test_command_picker_filter_and_render(self) -> None:
         cmds = [

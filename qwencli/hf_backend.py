@@ -305,7 +305,11 @@ class HuggingFaceQwenBackend:
         self._loaded_model_id = ""
         self._runtime_device = ""
 
-    def download_model(self, model_id: str | None = None) -> tuple[bool, str]:
+    def download_model(
+        self,
+        model_id: str | None = None,
+        on_progress: Callable[[str], None] | None = None,
+    ) -> tuple[bool, str]:
         """Download an official Qwen repo with a single clean progress bar (no warning spam)."""
         import sys
         import time
@@ -377,20 +381,30 @@ class HuggingFaceQwenBackend:
         while not done_event.is_set():
             current = _dir_size(repo_folder)
             bar = _render_single_bar(current, total_bytes)
-            sys.stdout.write(f"\r\x1b[2K  {bar}")
-            sys.stdout.flush()
+            if on_progress is not None:
+                on_progress(f"  {bar}")
+            else:
+                sys.stdout.write(f"\r\x1b[2K  {bar}")
+                sys.stdout.flush()
             time.sleep(0.25)
 
         thread.join()
 
         if result_holder["error"]:
-            sys.stdout.write("\r\x1b[2K")
-            sys.stdout.flush()
+            if on_progress is not None:
+                on_progress("")
+            else:
+                sys.stdout.write("\r\x1b[2K")
+                sys.stdout.flush()
             return False, f"Download failed: {result_holder['error']}"
 
         final_bytes = total_bytes or _dir_size(repo_folder)
-        sys.stdout.write(f"\r\x1b[2K  {_render_single_bar(final_bytes, final_bytes)}\n")
-        sys.stdout.flush()
+        final_bar = f"  {_render_single_bar(final_bytes, final_bytes)}"
+        if on_progress is not None:
+            on_progress("")
+        else:
+            sys.stdout.write(f"\r\x1b[2K{final_bar}\n")
+            sys.stdout.flush()
         return True, f"Ready: {target}"
 
     def load(self) -> tuple[bool, str]:

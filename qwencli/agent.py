@@ -24,18 +24,17 @@ from .hf_backend import (
     is_localhost_url,
     list_cached_qwen_models,
 )
-from .installer import detect_nvidia_gpu, install_dependencies, prompt_yes_no
+from .installer import detect_nvidia_gpu, install_dependencies
 from .tools import READ_ONLY_TOOLS, TOOL_SCHEMAS, WRITE_TOOLS, execute_tool
 from .ui import (
     BOLD,
     FG_CORAL,
     FG_WHITE,
     RESET,
+    SCREEN,
     ThinkingSpinner,
     classify_task_activity,
-    clear_screen,
     enable_ansi,
-    enter_chat_dock,
     print_banner,
     print_error,
     print_info,
@@ -43,8 +42,6 @@ from .ui import (
     print_tool_call,
     print_tool_result,
     read_prompt_box,
-    render_header,
-    reset_scroll_region,
 )
 
 SYSTEM_PROMPT = (
@@ -57,13 +54,12 @@ SYSTEM_PROMPT = (
 
 CHANGELOG_TEXT = f"""\
 QwenCLI v{__version__} (by nvmook)
-  • Claude Code-inspired terminal UI with mascot, rules, and live status bar
-  • Direct Hugging Face backend for official Qwen models (no Ollama required)
+  • Full-screen alternate-buffer TUI (no PowerShell header, no scrolling)
+  • Direct Hugging Face backend for official Qwen models + local disk / localhost
   • Shift+Tab mode cycling: auto / ask / plan
   • Streaming generation with Claude Code starburst spinner & orange shimmer
   • Native <tool_call> parsing (6 built-in tools)
-  • GitHub integration: /github and /push (commits as Claude)
-  • Slash commands: /help, /model, /device, /mode, /github, /push, /status, /clear, /save, /changelog, /exit"""
+  • GitHub integration: /github and /push (commits as Claude)"""
 
 SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/changelog", "View release notes"),
@@ -83,7 +79,6 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
 HELP_TEXT = "Commands:\n" + "\n".join(
     f"  {cmd:<14} {desc}" for cmd, desc in SLASH_COMMANDS
 )
-
 
 _TOOL_KEYWORDS = (
     "file", "folder", "dir", "read", "write", "edit", "create", "delete", "run",
@@ -137,11 +132,61 @@ class QwenAgent:
 
     def refresh_status(self) -> None:
         self.ready, self.status_label = self.backend.status()
+        if SCREEN.active:
+            SCREEN.update_state(
+                model=self.config.model,
+                mode=self.config.mode,
+                connected=self.ready,
+                status_label=self.status_label,
+            )
 
     def cycle_mode(self) -> str:
         idx = VALID_MODES.index(self.config.mode) if self.config.mode in VALID_MODES else 0
         self.config.mode = VALID_MODES[(idx + 1) % len(VALID_MODES)]
         return self.config.mode
+
+    def _prompt_subinput(self, prefix: str) -> str:
+        """Ask a short inline question using the SAME single bottom input box."""
+        if SCREEN.active and sys.stdin.isatty():
+            try:
+                ans = read_prompt_box(
+                    mode=self.config.mode,
+                    connected=self.ready,
+                    endpoint_label=self.status_label,
+                    on_cycle_mode=self.cycle_mode,
+                    history=None,
+                    commands=None,
+                    pin_bottom=self.has_chatted,
+                    input_prefix=prefix,
+                    allow_empty=True,
+                )
+            except KeyboardInterrupt:
+                return ""
+            return (ans or "").strip()
+        try:
+            return input(prefix).strip()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+
+    def _run_external_setup(self, auto_yes: bool = False) -> tuple[bool, str]:
+        """Temporarily leave alternate screen during pip install so pip renders cleanly."""
+        was_active = SCREEN.active
+        if was_active:
+            SCREEN.leave()
+        try:
+            ok, msg = install_dependencies(auto_yes=auto_yes)
+        finally:
+            if was_active:
+                SCREEN.enter(
+                    model=self.config.model,
+                    cwd=str(Path.cwd()),
+                    mode=self.config.mode,
+                    connected=self.ready,
+                    status_label=self.status_label,
+                )
+                SCREEN.pin_bottom = self.has_chatted
+                SCREEN.render()
+        return ok, msg
 
     def handle_command(self, line: str) -> bool:
         """Handle a slash command. Return False to exit the REPL."""
@@ -154,24 +199,23 @@ class QwenAgent:
             return False
 
         if cmd == "/help":
-            print(HELP_TEXT)
+            print_info(HELP_TEXT)
             return True
 
         if cmd == "/changelog":
-            print(CHANGELOG_TEXT)
+            print_info(CHANGELOG_TEXT)
             return True
 
         if cmd == "/clear":
             self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
             self.has_chatted = False
-            reset_scroll_region()
-            clear_screen()
             print_banner(model=self.config.model, cwd=str(Path.cwd()))
             return True
 
         if cmd == "/mode":
             if arg.lower() in VALID_MODES:
                 self.config.mode = arg.lower()
+                self.refresh_status()
                 print_success(f"Mode set to: {self.config.mode}")
             else:
                 print_info(
@@ -212,13 +256,14 @@ class QwenAgent:
                 deps_ok, _ = hf_dependencies_available()
                 if not deps_ok:
                     print_info("Hugging Face dependencies are not installed yet.")
-                    ok_inst, inst_msg = install_dependencies(auto_yes=False)
+                    ok_inst, inst_msg = self._run_external_setup(auto_yes=False)
                     if not ok_inst:
                         print_error(inst_msg)
                         return
                     print_success(inst_msg)
-                print_info(f"Downloading {target} from Hugging Face...")
-                ok, msg = self.backend.download_model(target)
+                print_info(f"Downloading {target}...")
+                progress_cb = SCREEN.set_transient if SCREEN.active else None
+                ok, msg = self.backend.download_model(target, on_progress=progress_cb)
                 self.refresh_status()
                 if ok:
                     print_success(msg)
@@ -242,17 +287,12 @@ class QwenAgent:
                 mid = item["id"]
                 mark = "*" if mid == self.config.model else " "
                 tag = " [cached]" if mid in cached else ""
-                print(f"  {mark} {i}. {mid}{tag} — {item['desc']}")
+                print_info(f"  {mark} {i}. {mid}{tag} — {item['desc']}")
             print_info(
-                "Or enter a local folder path (C:\\models\\qwen) or localhost URL (http://localhost:11434)."
+                "Or enter local folder path (C:\\models\\qwen) or localhost URL (http://localhost:11434)."
             )
             if sys.stdin.isatty():
-                try:
-                    choice = input(
-                        "Select number, repo id, folder path, or URL (Enter to cancel): "
-                    ).strip()
-                except (EOFError, KeyboardInterrupt):
-                    return True
+                choice = self._prompt_subinput("model #/id/path/url > ")
                 if choice:
                     if choice.isdigit():
                         idx = int(choice) - 1
@@ -283,7 +323,9 @@ class QwenAgent:
             return True
 
         if cmd == "/setup":
-            ok, msg = install_dependencies(auto_yes=(arg.lower() in ("-y", "--yes", "yes")))
+            ok, msg = self._run_external_setup(
+                auto_yes=(arg.lower() in ("-y", "--yes", "yes"))
+            )
             self.refresh_status()
             if ok:
                 print_success(msg)
@@ -340,10 +382,8 @@ class QwenAgent:
             print_info(f"  [plan mode] skipped {name}: {summary}")
             return False
         if self.config.mode == "ask" and name in WRITE_TOOLS:
-            try:
-                ans = input(f"  Allow {name} ({summary})? [y/N]: ").strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                return False
+            print_info(f"  Allow {name} ({summary})?")
+            ans = self._prompt_subinput("allow [y/N] > ").lower()
             return ans in ("y", "yes", "д", "да")
         return True
 
@@ -376,10 +416,17 @@ class QwenAgent:
                     if not shown_load_note and self.backend.last_load_note:
                         print_info(f"  ! {self.backend.last_load_note}")
                         shown_load_note = True
-                    sys.stdout.write(f"{FG_CORAL}●{RESET} ")
+                    if SCREEN.active:
+                        SCREEN.start_stream(f"{FG_CORAL}●{RESET} ")
+                    else:
+                        sys.stdout.write(f"{FG_CORAL}●{RESET} ")
+                        sys.stdout.flush()
                     started_stream = True
-                sys.stdout.write(token)
-                sys.stdout.flush()
+                if SCREEN.active:
+                    SCREEN.append_stream(token)
+                else:
+                    sys.stdout.write(token)
+                    sys.stdout.flush()
 
             try:
                 response = self.backend.generate_stream(
@@ -392,8 +439,11 @@ class QwenAgent:
                     spinner.stop(print_summary=False)
 
             if started_stream:
-                sys.stdout.write("\n")
-                sys.stdout.flush()
+                if SCREEN.active:
+                    SCREEN.finish_stream()
+                else:
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
 
             if response.error:
                 self.refresh_status()
@@ -422,7 +472,6 @@ class QwenAgent:
             self.messages.append(assistant_msg)
 
             if not response.tool_calls:
-                print()
                 return
 
             for tc in response.tool_calls:
@@ -454,22 +503,26 @@ class QwenAgent:
     def run(self) -> int:
         enable_ansi()
         self.refresh_status()
-        clear_screen()
-        print_banner(model=self.config.model, cwd=str(Path.cwd()))
 
+        # Check missing deps BEFORE entering alternate screen so pip install renders normally
         if sys.stdin.isatty():
             deps_ok, missing = hf_dependencies_available()
             if not deps_ok:
-                print_info(
-                    f"Missing HF packages ({', '.join(missing)}). Auto-detect NVIDIA & install now?"
-                )
-                if prompt_yes_no("Run automatic setup", default=True):
+                from .installer import prompt_yes_no
+
+                print(f"Missing HF packages ({', '.join(missing)}).")
+                if prompt_yes_no("Auto-detect NVIDIA GPU & install now?", default=True):
                     ok, msg = install_dependencies(auto_yes=True)
-                    if ok:
-                        print_success(msg)
-                    else:
-                        print_error(msg)
+                    print(msg)
                     self.refresh_status()
+
+        SCREEN.enter(
+            model=self.config.model,
+            cwd=str(Path.cwd()),
+            mode=self.config.mode,
+            connected=self.ready,
+            status_label=self.status_label,
+        )
 
         try:
             while True:
@@ -482,43 +535,42 @@ class QwenAgent:
                         history=self.history,
                         commands=SLASH_COMMANDS,
                         pin_bottom=self.has_chatted,
-                        banner_renderer=lambda: render_header(
-                            model=self.config.model, cwd=str(Path.cwd())
-                        ),
                     )
                 except KeyboardInterrupt:
-                    print_info("\n(Ctrl+C pressed — type /exit to quit)")
+                    print_info("(Ctrl+C pressed — type /exit to quit)")
                     continue
 
                 if user_input is None:
-                    print_info("\nBye.")
                     return 0
 
                 stripped = user_input.strip()
                 if not stripped:
                     continue
 
-                is_clear = stripped.lower().split()[0] == "/clear"
-                if not self.has_chatted and sys.stdout.isatty() and not is_clear:
+                cmd_head = stripped.lower().split()[0]
+                if cmd_head in ("/exit", "/quit", "exit"):
+                    return 0
+
+                if cmd_head == "/clear":
+                    self.handle_command(stripped)
+                    continue
+
+                # From the very first message onward, pin the ONE input box to the bottom!
+                if not self.has_chatted:
                     self.has_chatted = True
-                    enter_chat_dock(
-                        mode=self.config.mode,
-                        connected=self.ready,
-                        status_label=self.status_label,
-                        start_row=8,
-                    )
+                    SCREEN.pin_bottom = True
 
-                if self.has_chatted and sys.stdout.isatty() and not is_clear:
-                    print(f"{BOLD}{FG_WHITE}> {RESET}{stripped}")
+                SCREEN.append(f"{BOLD}{FG_WHITE}> {RESET}{stripped}")
 
-                if stripped.startswith("/") or stripped.lower() == "exit":
+                if stripped.startswith("/"):
                     if not self.handle_command(stripped):
                         return 0
+                    SCREEN.append("")
                     continue
 
                 self.ask_llm(stripped)
         finally:
-            reset_scroll_region()
+            SCREEN.leave()
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
