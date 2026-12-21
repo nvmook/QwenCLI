@@ -27,13 +27,15 @@ from .hf_backend import (
 from .installer import detect_nvidia_gpu, install_dependencies, prompt_yes_no
 from .tools import READ_ONLY_TOOLS, TOOL_SCHEMAS, WRITE_TOOLS, execute_tool
 from .ui import (
+    BOLD,
     FG_CORAL,
+    FG_WHITE,
     RESET,
     ThinkingSpinner,
     classify_task_activity,
     clear_screen,
     enable_ansi,
-    move_to_chat_bottom,
+    enter_chat_dock,
     print_banner,
     print_error,
     print_info,
@@ -41,6 +43,7 @@ from .ui import (
     print_tool_call,
     print_tool_result,
     read_prompt_box,
+    render_header,
     reset_scroll_region,
 )
 
@@ -160,6 +163,8 @@ class QwenAgent:
 
         if cmd == "/clear":
             self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+            self.has_chatted = False
+            reset_scroll_region()
             clear_screen()
             print_banner(model=self.config.model, cwd=str(Path.cwd()))
             return True
@@ -477,6 +482,9 @@ class QwenAgent:
                         history=self.history,
                         commands=SLASH_COMMANDS,
                         pin_bottom=self.has_chatted,
+                        banner_renderer=lambda: render_header(
+                            model=self.config.model, cwd=str(Path.cwd())
+                        ),
                     )
                 except KeyboardInterrupt:
                     print_info("\n(Ctrl+C pressed — type /exit to quit)")
@@ -490,12 +498,18 @@ class QwenAgent:
                 if not stripped:
                     continue
 
-                if not self.has_chatted and sys.stdout.isatty():
-                    # Echo the first message in the chat area before pinning dock to bottom
+                is_clear = stripped.lower().split()[0] == "/clear"
+                if not self.has_chatted and sys.stdout.isatty() and not is_clear:
                     self.has_chatted = True
-                    move_to_chat_bottom()
-                if self.has_chatted and sys.stdout.isatty():
-                    print(f"> {stripped}")
+                    enter_chat_dock(
+                        mode=self.config.mode,
+                        connected=self.ready,
+                        status_label=self.status_label,
+                        start_row=8,
+                    )
+
+                if self.has_chatted and sys.stdout.isatty() and not is_clear:
+                    print(f"{BOLD}{FG_WHITE}> {RESET}{stripped}")
 
                 if stripped.startswith("/") or stripped.lower() == "exit":
                     if not self.handle_command(stripped):

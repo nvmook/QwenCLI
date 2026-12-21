@@ -13,6 +13,7 @@ from qwencli.github import format_author, normalize_repo_url
 from qwencli.hf_backend import (
     DEFAULT_HF_MODEL,
     OFFICIAL_QWEN_MODELS,
+    hf_dependencies_available,
     is_local_path_model,
     is_localhost_url,
     normalize_chat_endpoint,
@@ -44,6 +45,8 @@ from qwencli.ui import (
     render_shimmer_text,
     render_status_bar,
     rule_line,
+    safe_width,
+    term_width,
 )
 
 
@@ -209,6 +212,17 @@ class TestUI(unittest.TestCase):
 
     def test_rule_line_width(self) -> None:
         self.assertEqual(len(_strip_ansi(rule_line(50))), 50)
+        self.assertLess(safe_width(80), term_width(80))
+
+    def test_fast_hf_deps_check_does_not_import_torch(self) -> None:
+        import sys
+
+        had_torch = "torch" in sys.modules
+        ok, missing = hf_dependencies_available()
+        self.assertIsInstance(ok, bool)
+        self.assertIsInstance(missing, list)
+        if not had_torch:
+            self.assertNotIn("torch", sys.modules)
 
     def test_command_picker_filter_and_render(self) -> None:
         cmds = [

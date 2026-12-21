@@ -13,11 +13,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-# Silence noisy Windows symlink warnings and multi-bar HF/transformers logs globally
+# Silence noisy Windows symlink warnings, multi-bar HF logs, and Hub Triton kernels globally
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 os.environ.setdefault("HF_HUB_VERBOSITY", "error")
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+os.environ["USE_HUB_KERNELS"] = "false"
 
 DEFAULT_HF_MODEL = "Qwen/Qwen2.5-Coder-3B-Instruct"
 
@@ -99,12 +100,15 @@ def normalize_chat_endpoint(url: str) -> str:
 
 
 def hf_dependencies_available() -> tuple[bool, list[str]]:
-    """Check whether torch, transformers, and huggingface_hub are installed."""
+    """Fast (<5ms) check for torch, transformers, and huggingface_hub without importing them."""
+    import importlib.util
+
     missing: list[str] = []
     for pkg in ("torch", "transformers", "huggingface_hub"):
         try:
-            __import__(pkg)
-        except ImportError:
+            if importlib.util.find_spec(pkg) is None:
+                missing.append(pkg)
+        except (ImportError, ValueError):
             missing.append(pkg)
     return (len(missing) == 0), missing
 
@@ -409,6 +413,7 @@ class HuggingFaceQwenBackend:
         os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
         os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
         os.environ["TRANSFORMERS_VERBOSITY"] = "error"
+        os.environ["USE_HUB_KERNELS"] = "false"
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -463,7 +468,10 @@ class HuggingFaceQwenBackend:
                     **cache_kwargs,
                 }
                 if target_device == "cuda":
-                    model_kwargs["device_map"] = "auto"
+                    # Place directly on cuda:0 (uses fast Windows WDDM paging if VRAM is slightly tight)
+                    # instead of accelerate's device_map="auto" which can offload layers to SSD disk
+                    # and slow generation down 100x.
+                    model_kwargs["device_map"] = {"": 0}
 
                 try:
                     self._model = AutoModelForCausalLM.from_pretrained(
@@ -478,6 +486,19 @@ class HuggingFaceQwenBackend:
                         self.model_id,
                         **model_kwargs,
                     )
+                except RuntimeError as oom_exc:
+                    if target_device == "cuda" and "out of memory" in str(oom_exc).lower():
+                        torch.cuda.empty_cache()
+                        free_b, _ = torch.cuda.mem_get_info(0)
+                        gpu_mib = max(1024, int(free_b // (1024 * 1024)) - 350)
+                        model_kwargs["device_map"] = "auto"
+                        model_kwargs["max_memory"] = {0: f"{gpu_mib}MiB", "cpu": "16GiB"}
+                        self._model = AutoModelForCausalLM.from_pretrained(
+                            self.model_id,
+                            **model_kwargs,
+                        )
+                    else:
+                        raise
                 except Exception as exc:
                     # Fallback if a model ships .bin weights, rejects sdpa, or hits triton
                     low = str(exc).lower()
@@ -491,7 +512,7 @@ class HuggingFaceQwenBackend:
                     else:
                         raise
 
-                if target_device != "cuda":
+                if target_device != "cuda" and "device_map" not in model_kwargs:
                     self._model = self._model.to(target_device)
                 self._model.eval()
                 self._loaded_model_id = self.model_id
