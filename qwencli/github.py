@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import html
+import json
 import os
 import shutil
 import subprocess
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
 from pathlib import Path
 from typing import Tuple
 
-DEFAULT_COMMIT_AUTHOR_NAME = "Claude"
-DEFAULT_COMMIT_AUTHOR_EMAIL = "noreply@anthropic.com"
+DEFAULT_COMMIT_AUTHOR_NAME = "QwenCLI"
+DEFAULT_COMMIT_AUTHOR_EMAIL = "qwencli@users.noreply.github.com"
+
+_RESOLVED_IDENTITY_CACHE: dict[str, tuple[str, str]] = {}
 
 
 def _run_git(args: list[str], cwd: Path | None = None, timeout: int = 60) -> Tuple[int, str]:
@@ -163,6 +172,93 @@ def format_author(
     return f"{name} <{email}>"
 
 
+def resolve_github_identity(
+    author_name: str = DEFAULT_COMMIT_AUTHOR_NAME,
+    author_email: str = DEFAULT_COMMIT_AUTHOR_EMAIL,
+    timeout: float = 2.0,
+) -> tuple[str, str]:
+    """Auto-resolve GitHub `<id>+<login>@users.noreply.github.com` for QwenCLI user/app if registered."""
+    if author_email != DEFAULT_COMMIT_AUTHOR_EMAIL:
+        return author_name, author_email
+
+    cache_key = author_name.strip().lower()
+    if cache_key in _RESOLVED_IDENTITY_CACHE:
+        return _RESOLVED_IDENTITY_CACHE[cache_key]
+
+    candidates = [f"{author_name.strip()}[bot]", author_name.strip()]
+    for login in candidates:
+        encoded = urllib.parse.quote(login, safe="")
+        req = urllib.request.Request(
+            f"https://api.github.com/users/{encoded}",
+            headers={"User-Agent": "QwenCLI/1.5"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            uid = data.get("id")
+            real_login = data.get("login")
+            if uid and real_login:
+                resolved = (str(real_login), f"{uid}+{real_login}@users.noreply.github.com")
+                _RESOLVED_IDENTITY_CACHE[cache_key] = resolved
+                return resolved
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+            continue
+
+    return author_name, author_email
+
+
+def launch_github_bot_creator(app_name: str = "QwenCLI") -> tuple[bool, str]:
+    """Open a 1-click local HTML page using GitHub's official App Manifest flow to create the QwenCLI profile."""
+    manifest = json.dumps(
+        {
+            "name": app_name,
+            "url": "https://github.com/nvmook/QwenCLI",
+            "description": "QwenCLI — Local AI Coding Agent",
+            "public": True,
+            "default_permissions": {"contents": "write", "metadata": "read"},
+        }
+    )
+    escaped_manifest = html.escape(manifest, quote=True)
+    logo_hint = Path(__file__).resolve().parent.parent / "141221163.png"
+    page = f"""<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Create {html.escape(app_name)} GitHub Profile</title>
+<style>
+  body {{ background:#0d0d12; color:#f2f2f7; font-family:system-ui,sans-serif; display:flex; align-items:center; justify-content:center; height:100vh; margin:0; }}
+  .card {{ background:#181624; border:1px solid #3a2d5c; border-radius:14px; padding:32px; max-width:480px; text-align:center; box-shadow:0 12px 40px rgba(0,0,0,.5); }}
+  h2 {{ margin-top:0; color:#b894ff; }}
+  p {{ color:#b0adc0; line-height:1.5; font-size:14px; }}
+  code {{ background:#252038; padding:2px 6px; border-radius:5px; color:#e2d6ff; }}
+  button {{ background:#9b6dff; color:#fff; border:none; border-radius:8px; padding:12px 24px; font-size:15px; font-weight:600; cursor:pointer; margin-top:12px; }}
+  button:hover {{ background:#8452f5; }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h2>Создание профиля {html.escape(app_name)} на GitHub</h2>
+    <p>Нажми кнопку ниже — GitHub создаст официального бота <code>{html.escape(app_name.lower())}[bot]</code> для твоих коммитов.</p>
+    <p>После создания загрузи на странице приложения аватарку Qwen:<br><code>{html.escape(str(logo_hint))}</code></p>
+    <form action="https://github.com/settings/apps/new" method="post">
+      <input type="hidden" name="manifest" value="{escaped_manifest}">
+      <button type="submit">Создать профиль {html.escape(app_name)} в 1 клик</button>
+    </form>
+  </div>
+</body>
+</html>"""
+    try:
+        tmp = Path(tempfile.gettempdir()) / "qwencli_create_bot.html"
+        tmp.write_text(page, encoding="utf-8")
+        webbrowser.open(tmp.as_uri())
+        return (
+            True,
+            f"Opened 1-click GitHub profile creator in browser. After creating, upload {logo_hint} as its avatar!",
+        )
+    except OSError as exc:
+        return False, f"Failed to open browser helper: {exc}"
+
+
 def commit_and_push_as_author(
     message: str,
     author_name: str = DEFAULT_COMMIT_AUTHOR_NAME,
@@ -186,6 +282,7 @@ def commit_and_push_as_author(
     if status_code == 0 and not status_out.strip():
         return False, "No changes to commit."
 
+    author_name, author_email = resolve_github_identity(author_name, author_email)
     author = format_author(author_name, author_email)
     commit_msg = message.strip() or "Update via QwenCLI"
     code, out = _run_git(

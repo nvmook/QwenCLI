@@ -426,16 +426,14 @@ def _format_size(num_bytes: int) -> str:
 
 
 def _render_single_bar(done: int, total: int, width: int = 34) -> str:
-    import sys
-
     if total > 0:
         frac = min(1.0, max(0.0, done / total))
         filled = int(round(frac * width))
         bar = "█" * filled + "░" * (width - filled)
         pct = int(round(frac * 100))
-        return f"\x1b[38;2;217;119;87m{bar}\x1b[0m {pct:3d}%  {_format_size(done)} / {_format_size(total)}"
+        return f"\x1b[38;2;155;109;255m{bar}\x1b[0m {pct:3d}%  {_format_size(done)} / {_format_size(total)}"
     bar = "░" * width
-    return f"\x1b[38;2;217;119;87m{bar}\x1b[0m  {_format_size(done)}"
+    return f"\x1b[38;2;155;109;255m{bar}\x1b[0m  {_format_size(done)}"
 
 
 def _check_cuda_compat(torch_mod: Any) -> tuple[bool, str]:

@@ -5,7 +5,7 @@
 ![HuggingFace](https://img.shields.io/badge/Hugging%20Face-Any%20Qwen%20Model-FFD21E?style=flat-square&logo=huggingface&logoColor=black)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
-![Version](https://img.shields.io/badge/Version-v1.5.0-orange?style=flat-square)
+![Version](https://img.shields.io/badge/Version-v1.5.0-8A5CF6?style=flat-square)
 
 **Локальный AI-агент в стиле Claude Code: любая модель Qwen с Hugging Face, свои модели с диска или localhost**
 
@@ -26,11 +26,11 @@
 | 🤗 **Любой Qwen через `/model`** | Поиск и загрузка любой модели `author/*qwen*` с Hugging Face (одна чистая шкала загрузки), папка с диска или `http://localhost:...` |
 | ⚡ **Автоустановка и GPU** | Одна команда, автоопределение NVIDIA (`cu128`, включая RTX 50xx) и запрос согласия |
 | 🎨 **Дизайн Claude Code** | Маскот, шапка, строка ввода, закрепляемая внизу экрана после первого сообщения |
-| ✨ **Анимация размышления** | Пульсирующая звёздочка (`· ✢ ✳ ∗ ✻ ✽`), бегущий оранжевый градиент и умные статусы задач |
+| ✨ **Анимация размышления** | Пульсирующая звёздочка (`· ✢ ✶ ∗ ✻ ✽`), бегущий фиолетовый градиент и умные статусы задач |
 | 📋 **Выбор команд (`/`)** | Выпадающее меню с фильтрацией, стрелками `↑`/`↓` и автодополнением по `Tab` |
 | 🔀 **Режимы (`Shift+Tab` / `/mode`)** | `turbo` — авто-пуш после работы · `request` — запрос разрешений · `strict` — пуш только по `/push` |
 | 🔧 **6 встроенных инструментов** | `run_command`, `read_file`, `write_file`, `edit_file`, `search_content`, `list_directory` |
-| 🐙 **GitHub** | Подключение репозитория (`/github owner/repo`) и пуш коммитов от лица Claude (`/push`) |
+| 🐙 **GitHub (`QwenCLI` бот)** | Создание профиля `QwenCLI` в 1 клик (`/bot`), подключение репо (`/github`) и пуш коммитов (`/push`) |
 
 ---
 
@@ -127,8 +127,8 @@ copy appsettings.example.json appsettings.json
   "Temperature": 0.2,
   "Mode": "strict",
   "GitHubRepo": "",
-  "GitAuthorName": "Claude",
-  "GitAuthorEmail": "noreply@anthropic.com"
+  "GitAuthorName": "QwenCLI",
+  "GitAuthorEmail": "qwencli@users.noreply.github.com"
 }
 ```
 
@@ -139,14 +139,15 @@ copy appsettings.example.json appsettings.json
 | `QWENCLI_CACHE_DIR` | Своя папка для кэша моделей Hugging Face |
 | `QWENCLI_MODE` | Режим работы: `turbo`, `request`, `strict` |
 | `QWENCLI_GITHUB_REPO` | Репозиторий GitHub (`owner/repo`) |
-| `QWENCLI_GIT_AUTHOR_NAME` | Имя автора коммитов (по умолчанию `Claude`) |
-| `QWENCLI_GIT_AUTHOR_EMAIL` | Email автора коммитов (по умолчанию `noreply@anthropic.com`) |
+| `QWENCLI_GIT_AUTHOR_NAME` | Имя автора коммитов (по умолчанию `QwenCLI`) |
+| `QWENCLI_GIT_AUTHOR_EMAIL` | Email автора коммитов (автоопределяется для `qwencli[bot]` / `QwenCLI`) |
 
-### Подключение к GitHub и пуш от лица Claude
+### Подключение к GitHub и пуш от лица QwenCLI
 
 ```
-/github owner/repo
-/push описание коммита
+/bot                   # (один раз) создать профиль QwenCLI на GitHub в 1 клик и поставить аватарку 141221163.png
+/github owner/repo     # подключить или клонировать репозиторий
+/push описание коммита # закоммитить и запушить от лица QwenCLI
 ```
 
 *(Для пуша по HTTPS убедитесь, что настроена авторизация Git, например `gh auth login`.)*
@@ -177,7 +178,8 @@ copy appsettings.example.json appsettings.json
 ────────────────────────────────────────────────────────────────────────────
 > /
 ────────────────────────────────────────────────────────────────────────────
-> /changelog      View release notes
+> /bot            Create QwenCLI GitHub bot profile (with Qwen avatar) in 1 click
+  /changelog      View release notes
   /clear          Start a new session with empty context
   /device         Show or set inference device (auto/cpu/cuda/mps)
   /exit           Exit QwenCLI
@@ -185,9 +187,8 @@ copy appsettings.example.json appsettings.json
   /help           Show help and available commands
   /mode           Switch mode: turbo (auto-push) / request (ask) / strict (/push only)
   /model          Search, select, and download any Qwen model from Hugging Face
-  /push           Commit all changes as Claude and push to GitHub
-  /save           Save current settings to appsettings.json
-  ↓ 2 more
+  /push           Commit all changes as QwenCLI and push to GitHub
+  ↓ 3 more
 ```
 
 ---

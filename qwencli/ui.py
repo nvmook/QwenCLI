@@ -18,22 +18,24 @@ BOLD = "\x1b[1m"
 DIM = "\x1b[2m"
 UNDERLINE = "\x1b[4m"
 
-FG_CORAL = "\x1b[38;2;217;119;87m"     # mascot accent (#D97757)
+FG_PURPLE = "\x1b[38;2;155;109;255m"    # primary Qwen purple accent (#9B6DFF)
+FG_LAVENDER = "\x1b[38;2;190;158;255m"  # soft purple accent (#BE9EFF)
+FG_CORAL = FG_PURPLE                    # backwards-compat alias -> purple
 FG_WHITE = "\x1b[38;2;242;242;242m"    # primary text
 FG_GRAY = "\x1b[38;2;140;140;140m"     # secondary text
 FG_RULE = "\x1b[38;2;92;92;92m"        # horizontal divider
-FG_AMBER = "\x1b[38;2;235;175;65m"     # auto mode indicator
-FG_CYAN = "\x1b[38;2;86;194;214m"      # ask mode indicator
-FG_GREEN = "\x1b[38;2;110;201;123m"    # plan mode / connected indicator
+FG_AMBER = FG_LAVENDER                  # secondary mode accent -> lavender purple
+FG_CYAN = "\x1b[38;2;86;194;214m"      # request mode indicator
+FG_GREEN = "\x1b[38;2;110;201;123m"    # connected / success indicator
 FG_RED = "\x1b[38;2;235;95;110m"       # offline / error indicator
-FG_SELECT = "\x1b[38;2;154;168;255m"   # active slash-command highlight (#9AA8FF)
+FG_SELECT = "\x1b[38;2;175;140;255m"   # active slash-command highlight (#AF8CFF)
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 MODE_STYLE = {
-    "turbo": (FG_CORAL, "turbo mode on"),
+    "turbo": (FG_PURPLE, "turbo mode on"),
     "request": (FG_CYAN, "request mode on"),
-    "strict": (FG_AMBER, "strict mode on"),
+    "strict": (FG_LAVENDER, "strict mode on"),
 }
 
 # Compact 3-line pixel-art mascot inspired by the Claude Code terminal header
@@ -46,9 +48,9 @@ MASCOT_LINES = (
 # Pulsing starburst spinner (pure text glyphs — avoids Windows green emoji for U+2733)
 SPINNER_FRAMES = ("·", "·", "✢", "✶", "∗", "✻", "✽", "✽", "✻", "∗", "✶", "✢")
 
-# Shimmer palette: terracotta/orange base -> warm near-white highlight
-SHIMMER_BASE_RGB = (217, 119, 87)       # #D97757
-SHIMMER_PEAK_RGB = (255, 238, 226)      # #FFEEE2
+# Shimmer palette: Qwen purple base -> bright lavender-white highlight
+SHIMMER_BASE_RGB = (147, 96, 255)       # #9360FF
+SHIMMER_PEAK_RGB = (244, 235, 255)      # #F4EBFF
 
 # Classic Claude Code-style playful thinking verbs
 THINKING_VERBS = (
@@ -333,7 +335,7 @@ def render_shimmer_text(
     peak_rgb: tuple[int, int, int] = SHIMMER_PEAK_RGB,
     wave_width: float = 3.2,
 ) -> str:
-    """Color each character with a moving orange -> near-white shimmer gradient."""
+    """Color each character with a moving purple -> near-white shimmer gradient."""
     import math
 
     out: list[str] = []

@@ -14,8 +14,8 @@ DEFAULT_MODE = "strict"
 DEFAULT_DEVICE = "auto"
 DEFAULT_MAX_NEW_TOKENS = 1024
 DEFAULT_TEMPERATURE = 0.2
-DEFAULT_GIT_AUTHOR_NAME = "Claude"
-DEFAULT_GIT_AUTHOR_EMAIL = "noreply@anthropic.com"
+DEFAULT_GIT_AUTHOR_NAME = "QwenCLI"
+DEFAULT_GIT_AUTHOR_EMAIL = "qwencli@users.noreply.github.com"
 
 VALID_MODES = ("strict", "request", "turbo")
 _LEGACY_MODE_MAP = {

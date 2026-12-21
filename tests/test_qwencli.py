@@ -46,7 +46,9 @@ from qwencli.ui import (
     ANSI_RE,
     ChatScreen,
     FG_CORAL,
+    FG_PURPLE,
     RESET,
+    SHIMMER_BASE_RGB,
     SPINNER_FRAMES,
     THINKING_VERBS,
     ThinkingSpinner,
@@ -269,8 +271,10 @@ class TestUI(unittest.TestCase):
         self.assertIn("HF cuda", online)
 
     def test_spinner_frames_and_shimmer_gradient(self) -> None:
-        # Ensure U+2733 (green emoji on Windows) is NOT used
+        # Ensure U+2733 (green emoji on Windows) is NOT used and palette is purple
         self.assertNotIn("✳", SPINNER_FRAMES)
+        self.assertEqual(FG_CORAL, FG_PURPLE)
+        self.assertGreater(SHIMMER_BASE_RGB[2], SHIMMER_BASE_RGB[0])  # blue > red => purple!
         for ch in ("·", "✢", "✶", "∗", "✻", "✽"):
             self.assertIn(ch, SPINNER_FRAMES)
         self.assertGreaterEqual(len(THINKING_VERBS), 20)
@@ -392,7 +396,7 @@ class TestAgentCommands(unittest.TestCase):
                 )
                 self.assertNotEqual(res_strict.returncode, 0)
 
-                # turbo mode: commits as Claude and pushes immediately after work
+                # turbo mode: commits as QwenCLI and pushes immediately after work
                 turbo_agent = QwenAgent(Config(mode="turbo"))
                 turbo_agent._maybe_post_turn_push("create a.txt")
                 res_turbo = subprocess.run(
@@ -402,7 +406,7 @@ class TestAgentCommands(unittest.TestCase):
                     capture_output=True,
                     text=True,
                 )
-                self.assertIn("Claude:QwenCLI: create a.txt", res_turbo.stdout)
+                self.assertIn("QwenCLI:QwenCLI: create a.txt", res_turbo.stdout)
             finally:
                 os.chdir(old_cwd)
 
@@ -419,8 +423,10 @@ class TestGitHub(unittest.TestCase):
         )
         self.assertEqual(extract_repo_name("https://github.com/nvmook/testeqwen"), "testeqwen")
 
-    def test_format_author_defaults_to_claude(self) -> None:
-        self.assertEqual(format_author(), "Claude <noreply@anthropic.com>")
+    def test_format_author_defaults_to_qwencli(self) -> None:
+        self.assertEqual(
+            format_author(), "QwenCLI <qwencli@users.noreply.github.com>"
+        )
 
     def test_commit_works_without_global_git_identity(self) -> None:
         import subprocess
@@ -438,7 +444,12 @@ class TestGitHub(unittest.TestCase):
                 capture_output=True,
             )
             (work / "test.md").write_text("Test.", encoding="utf-8")
-            ok, msg = commit_and_push_as_author("add test.md", cwd=work)
+            ok, msg = commit_and_push_as_author(
+                "add test.md",
+                author_name="QwenCLI",
+                author_email="123+qwencli[bot]@users.noreply.github.com",
+                cwd=work,
+            )
             self.assertTrue(ok, msg)
             log = subprocess.run(
                 ["git", "log", "-n", "1", "--pretty=format:%an <%ae> | %cn <%ce>"],
@@ -449,7 +460,7 @@ class TestGitHub(unittest.TestCase):
             ).stdout.strip()
             self.assertEqual(
                 log,
-                "Claude <noreply@anthropic.com> | Claude <noreply@anthropic.com>",
+                "QwenCLI <123+qwencli[bot]@users.noreply.github.com> | QwenCLI <123+qwencli[bot]@users.noreply.github.com>",
             )
 
 

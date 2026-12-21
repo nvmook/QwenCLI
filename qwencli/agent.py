@@ -16,6 +16,8 @@ from .github import (
     current_remote,
     format_author,
     has_unpushed_worktree_changes,
+    launch_github_bot_creator,
+    resolve_github_identity,
 )
 from .hf_backend import (
     HuggingFaceQwenBackend,
@@ -60,11 +62,12 @@ QwenCLI v{__version__} (by nvmook)
   • Full-screen alternate-buffer TUI (no PowerShell header, no scrolling)
   • Download & run ANY model containing 'qwen' from Hugging Face + local disk / localhost
   • Shift+Tab mode cycling: turbo (auto-push) / request (ask permission) / strict (only /push)
-  • Streaming generation with Claude Code starburst spinner & orange shimmer
+  • Streaming generation with purple starburst spinner & shimmer
   • Native <tool_call> parsing (6 built-in tools)
-  • GitHub integration: /github and /push (commits as Claude)"""
+  • GitHub integration: /github, /bot, and /push (commits as QwenCLI)"""
 
 SLASH_COMMANDS: list[tuple[str, str]] = [
+    ("/bot", "Create QwenCLI GitHub bot profile (with Qwen avatar) in 1 click"),
     ("/changelog", "View release notes"),
     ("/clear", "Start a new session with empty context"),
     ("/device", "Show or set inference device (auto/cpu/cuda/mps)"),
@@ -73,7 +76,7 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/help", "Show help and available commands"),
     ("/mode", "Switch mode: turbo (auto-push) / request (ask) / strict (/push only)"),
     ("/model", "Search, select, and download any Qwen model from Hugging Face"),
-    ("/push", "Commit all changes as Claude and push to GitHub"),
+    ("/push", "Commit all changes as QwenCLI and push to GitHub"),
     ("/save", "Save current settings to appsettings.json"),
     ("/setup", "Auto-detect NVIDIA GPU and install HF dependencies"),
     ("/status", "Check model cache, HF dependencies, and settings"),
@@ -399,16 +402,25 @@ class QwenAgent:
             print_success(f"Configuration saved to {saved}")
             return True
 
+        if cmd == "/bot":
+            ok, msg = launch_github_bot_creator(arg or "QwenCLI")
+            if ok:
+                print_success(msg)
+            else:
+                print_error(msg)
+            return True
+
         if cmd == "/github":
+            res_name, res_email = resolve_github_identity(
+                self.config.git_author_name, self.config.git_author_email
+            )
             if arg:
                 ok, msg = connect_github_repo(arg)
                 if ok:
                     self.config.github_repo = arg
                     self.refresh_status()
                     print_success(msg)
-                    print_info(
-                        f"Commit author: {format_author(self.config.git_author_name, self.config.git_author_email)}"
-                    )
+                    print_info(f"Commit author: {format_author(res_name, res_email)}")
                 else:
                     print_error(msg)
             else:
@@ -417,9 +429,7 @@ class QwenAgent:
                     print_info(f"Connected GitHub remote: {remote}")
                 else:
                     print_info("No GitHub remote configured. Usage: /github <owner/repo>")
-                print_info(
-                    f"Commit author: {format_author(self.config.git_author_name, self.config.git_author_email)}"
-                )
+                print_info(f"Commit author: {format_author(res_name, res_email)}")
             return True
 
         if cmd == "/push":
@@ -460,7 +470,7 @@ class QwenAgent:
         commit_msg = f"QwenCLI: {short_task}" if short_task else "Update via QwenCLI"
 
         if self.config.mode == "request":
-            print_info("  Uncommitted changes detected. Push to GitHub as Claude?")
+            print_info("  Uncommitted changes detected. Push to GitHub as QwenCLI?")
             ans = self._prompt_subinput("push [y/N] > ").lower()
             if ans not in ("y", "yes", "д", "да"):
                 print_info("  Push skipped (run /push anytime).")
@@ -710,12 +720,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Skip confirmation prompt during --setup",
     )
+    parser.add_argument(
+        "--create-bot",
+        action="store_true",
+        help="Open 1-click GitHub App creator for the QwenCLI commit profile",
+    )
     parser.add_argument("--version", action="version", version=f"QwenCLI v{__version__}")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.create_bot:
+        ok, msg = launch_github_bot_creator("QwenCLI")
+        print(msg)
+        return 0 if ok else 1
     if args.setup:
         ok, msg = install_dependencies(auto_yes=args.yes)
         print(msg)
