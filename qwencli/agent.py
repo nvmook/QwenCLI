@@ -53,11 +53,16 @@ from .ui import (
 )
 
 SYSTEM_PROMPT = (
-    "You are QwenCLI, a local AI coding and DevOps assistant running Qwen models "
-    "from Hugging Face in the style of Claude Code. "
-    "You help the user inspect, write, edit, search files and run terminal commands inside their workspace. "
-    "Respond concisely in the same language as the user. "
-    "Use the provided tools when you need to inspect or modify the local repository."
+    "You are QwenCLI, an autonomous local AI coding agent operating directly on the user's "
+    "repository filesystem in the style of Claude Code.\n"
+    "CRITICAL RULES:\n"
+    "1. NEVER dump code in chat telling the user 'you can save this file yourself'. "
+    "You MUST execute changes directly on disk using tools (`list_directory`, `read_file`, "
+    "`delete_file`, `write_file`, `edit_file`, `search_content`, `run_command`).\n"
+    "2. When asked to inspect, clean, delete, rewrite, or build something in the repository, "
+    "first call `list_directory` (and `read_file` if needed), then call `delete_file` / "
+    "`write_file` / `edit_file` step-by-step until every file is actually created or updated on disk.\n"
+    "3. Never delete `.git`. Respond concisely in the same language as the user AFTER completing all tool calls."
 )
 
 CHANGELOG_TEXT = f"""\
@@ -109,10 +114,43 @@ def should_include_tools(prompt: str) -> bool:
     return len(low) >= 60
 
 
+_ACTION_VERBS = (
+    "create", "write", "edit", "modify", "update", "delete", "remove", "replace",
+    "rewrite", "fix", "build", "make", "implement", "refactor",
+    "создай", "создать", "напиши", "написать", "сделай", "сделать", "измени",
+    "изменить", "обнови", "обновить", "удали", "удалить", "очисти", "очистить",
+    "исправь", "исправить", "почини", "починить", "реализуй", "реализовать",
+    "перепиши", "переписать", "добавь", "добавить",
+)
+
+
+def requires_write_action(prompt: str) -> bool:
+    """Return True if the user prompt explicitly asks to create, edit, or delete files/code."""
+    low = prompt.strip().lower()
+    return any(v in low for v in _ACTION_VERBS)
+
+
+def _workspace_snapshot_note() -> str:
+    """Build a short live snapshot of the current directory so the model sees actual files."""
+    cwd = Path.cwd().resolve()
+    try:
+        entries = sorted(
+            [
+                f"{p.name}/" if p.is_dir() else p.name
+                for p in cwd.iterdir()
+                if p.name != ".git"
+            ]
+        )
+    except OSError:
+        entries = []
+    shown = ", ".join(entries[:30]) if entries else "(empty repository)"
+    return f"\n\nCurrent workspace directory: {cwd}\nFiles currently in root: {shown}"
+
+
 def _summarize_args(name: str, args: dict[str, Any]) -> str:
     if name == "run_command":
         return str(args.get("command", ""))[:80]
-    if name in ("read_file", "write_file", "edit_file", "list_directory"):
+    if name in ("read_file", "write_file", "edit_file", "delete_file", "list_directory"):
         return str(args.get("path", "."))
     if name == "search_content":
         return repr(args.get("query", ""))
@@ -532,9 +570,14 @@ class QwenAgent:
 
     def ask_llm(self, user_input: str) -> None:
         self.has_chatted = True
+        # Refresh system message with current live workspace file list
+        if self.messages and self.messages[0].get("role") == "system":
+            self.messages[0]["content"] = SYSTEM_PROMPT + _workspace_snapshot_note()
         self.messages.append({"role": "user", "content": user_input})
         base_activity = classify_task_activity(user_input)
-        include_tools = should_include_tools(user_input)
+        include_tools = should_include_tools(user_input) or requires_write_action(user_input)
+        needs_write = requires_write_action(user_input)
+        nudged_for_write = False
         shown_load_note = False
         wrote_or_ran_tool = False
 
@@ -638,6 +681,24 @@ class QwenAgent:
             self.messages.append(assistant_msg)
 
             if not response.tool_calls:
+                # Self-correction: if the user asked to create/modify/delete files, no write tool
+                # has been called yet, and the model dumped code/text instead of calling tools,
+                # nudge it once to actually execute the filesystem changes!
+                if needs_write and not wrote_or_ran_tool and not nudged_for_write:
+                    nudged_for_write = True
+                    self.messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "You have NOT modified any files on disk yet. "
+                                "Call the required tools (`delete_file`, `write_file`, `edit_file`) "
+                                "right now so the changes actually exist in the repository. "
+                                "Do NOT tell the user to save files manually."
+                            ),
+                        }
+                    )
+                    continue
+
                 if wrote_or_ran_tool:
                     self._maybe_post_turn_push()
                 return

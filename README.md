@@ -29,7 +29,7 @@
 | ✨ **Анимация размышления** | Пульсирующая звёздочка (`· ✢ ✶ ∗ ✻ ✽`), бегущий фиолетовый градиент и умные статусы задач |
 | 📋 **Выбор команд (`/`)** | Выпадающее меню с фильтрацией, стрелками `↑`/`↓` и автодополнением по `Tab` |
 | 🔀 **Режимы (`Shift+Tab` / `/mode`)** | `turbo` — авто-пуш после работы · `request` — запрос разрешений · `strict` — пуш только по `/push` |
-| 🔧 **6 встроенных инструментов** | `run_command`, `read_file`, `write_file`, `edit_file`, `search_content`, `list_directory` |
+| 🔧 **7 встроенных инструментов** | `run_command`, `read_file`, `write_file`, `edit_file`, `delete_file`, `search_content`, `list_directory` |
 | 🐙 **GitHub (`QwenCLI` бот)** | Создание профиля `QwenCLI` в 1 клик (`/bot`), подключение репо (`/github`) и пуш коммитов (`/push`) |
 
 ---
@@ -123,7 +123,7 @@ copy appsettings.example.json appsettings.json
   "Model": "Qwen/Qwen2.5-Coder-3B-Instruct",
   "Device": "auto",
   "CacheDir": "",
-  "MaxNewTokens": 1024,
+  "MaxNewTokens": 3072,
   "Temperature": 0.2,
   "Mode": "strict",
   "GitHubRepo": "",
@@ -163,7 +163,7 @@ copy appsettings.example.json appsettings.json
 ▝▜█████▛▘  Qwen/Qwen2.5-Coder-3B-Instruct · Hugging Face Direct
   ▘▘ ▝▝    C:\Users\User
 
-  Updated: 6 tools, HF Qwen search, turbo/request/strict modes
+  Updated: 7 tools, HF Qwen search, turbo/request/strict modes
   /changelog for details · /help for commands
 
 ────────────────────────────────────────────────────────────────────────────

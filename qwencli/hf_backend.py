@@ -67,6 +67,7 @@ KNOWN_TOOL_NAMES = {
     "read_file",
     "write_file",
     "edit_file",
+    "delete_file",
     "search_content",
     "list_directory",
 }
@@ -452,6 +453,57 @@ def _check_cuda_compat(torch_mod: Any) -> tuple[bool, str]:
         return True, "cuda"
 
 
+def _prepare_native_hf_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Prepare messages for Qwen's native `apply_chat_template(..., tools=...)` Jinja template."""
+    prepared: list[dict[str, Any]] = []
+    for msg in messages:
+        role = str(msg.get("role", "user"))
+        content = str(msg.get("content") or "")
+        if role == "assistant" and msg.get("tool_calls"):
+            norm_calls: list[dict[str, Any]] = []
+            for tc in msg["tool_calls"]:
+                fn = tc.get("function") or {}
+                raw_args = fn.get("arguments", {})
+                if isinstance(raw_args, str):
+                    try:
+                        parsed = json.loads(raw_args)
+                        args_obj = parsed if isinstance(parsed, dict) else {}
+                    except json.JSONDecodeError:
+                        args_obj = {}
+                elif isinstance(raw_args, dict):
+                    args_obj = raw_args
+                else:
+                    args_obj = {}
+                norm_calls.append(
+                    {
+                        "id": tc.get("id", "call_0"),
+                        "type": "function",
+                        "function": {
+                            "name": str(fn.get("name", "")),
+                            "arguments": args_obj,
+                        },
+                    }
+                )
+            prepared.append(
+                {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": norm_calls,
+                }
+            )
+        elif role == "tool":
+            prepared.append(
+                {
+                    "role": "tool",
+                    "name": str(msg.get("name", "tool")),
+                    "content": content,
+                }
+            )
+        else:
+            prepared.append({"role": role, "content": content})
+    return prepared
+
+
 class HuggingFaceQwenBackend:
     """Runs official HF Qwen models, local disk model folders, or localhost endpoints."""
 
@@ -460,7 +512,7 @@ class HuggingFaceQwenBackend:
         model_id: str = DEFAULT_HF_MODEL,
         cache_dir: str = "",
         device: str = "auto",
-        max_new_tokens: int = 1024,
+        max_new_tokens: int = 3072,
         temperature: float = 0.2,
     ) -> None:
         self.model_id = model_id
@@ -838,12 +890,26 @@ class HuggingFaceQwenBackend:
         import torch
         from transformers import TextIteratorStreamer
 
-        hf_messages = _normalize_messages(messages, tools=tools)
-        prompt = self._tokenizer.apply_chat_template(
-            hf_messages,
-            tokenize=False,
-            add_generation_prompt=True,
-        )
+        prompt = ""
+        if tools:
+            try:
+                native_msgs = _prepare_native_hf_messages(messages)
+                prompt = self._tokenizer.apply_chat_template(
+                    native_msgs,
+                    tools=tools,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
+            except Exception:
+                prompt = ""
+
+        if not prompt:
+            hf_messages = _normalize_messages(messages, tools=tools)
+            prompt = self._tokenizer.apply_chat_template(
+                hf_messages,
+                tokenize=False,
+                add_generation_prompt=True,
+            )
         inputs = self._tokenizer([prompt], return_tensors="pt")
         inputs = {k: v.to(self._model.device) for k, v in inputs.items()}
 

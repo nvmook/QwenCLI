@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from qwencli.agent import QwenAgent, should_include_tools
+from qwencli.agent import QwenAgent, requires_write_action, should_include_tools
 from qwencli.config import Config, load_config
 from qwencli.github import (
     build_fallback_commit_message,
@@ -38,6 +38,7 @@ from qwencli.installer import (
 from qwencli.tools import (
     TOOL_SCHEMAS,
     execute_tool,
+    tool_delete_file,
     tool_edit_file,
     tool_list_directory,
     tool_read_file,
@@ -221,6 +222,7 @@ class TestTools(unittest.TestCase):
                 "read_file",
                 "write_file",
                 "edit_file",
+                "delete_file",
                 "search_content",
                 "list_directory",
             },
@@ -246,6 +248,27 @@ class TestTools(unittest.TestCase):
 
     def test_unknown_tool(self) -> None:
         self.assertIn("unknown tool", execute_tool("nope", {}))
+
+    def test_delete_file_and_git_protection(self) -> None:
+        old_cwd = Path.cwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                os.chdir(tmp)
+                (Path(tmp) / ".git").mkdir()
+                (Path(tmp) / "old.txt").write_text("bye", encoding="utf-8")
+                self.assertIn("refusing to delete .git", tool_delete_file(".git"))
+                self.assertIn("refusing to delete workspace root", tool_delete_file("."))
+                res = tool_delete_file("old.txt")
+                self.assertTrue(res.startswith("OK:"))
+                self.assertFalse((Path(tmp) / "old.txt").exists())
+                self.assertTrue((Path(tmp) / ".git").is_dir())
+            finally:
+                os.chdir(old_cwd)
+        self.assertTrue(
+            requires_write_action(
+                "проанализировать код из репозитория удалить все файлы и написать калькулятор на html+javascript"
+            )
+        )
 
 
 class TestUI(unittest.TestCase):

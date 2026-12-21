@@ -299,7 +299,7 @@ def render_header(
 
     summary = [
         "",
-        f"  {BOLD}{FG_WHITE}Updated:{RESET} {FG_WHITE}6 tools, HF Qwen search, turbo/request/strict modes{RESET}",
+        f"  {BOLD}{FG_WHITE}Updated:{RESET} {FG_WHITE}7 tools, HF Qwen search, turbo/request/strict modes{RESET}",
         f"  {UNDERLINE}{FG_GRAY}/changelog{RESET}{FG_GRAY} for details · {RESET}{UNDERLINE}{FG_GRAY}/help{RESET}{FG_GRAY} for commands{RESET}",
         "",
     ]

@@ -21,7 +21,7 @@ SKIP_DIRS = {
 }
 
 READ_ONLY_TOOLS = {"read_file", "list_directory", "search_content"}
-WRITE_TOOLS = {"write_file", "edit_file", "run_command"}
+WRITE_TOOLS = {"write_file", "edit_file", "delete_file", "run_command"}
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -97,6 +97,23 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     },
                 },
                 "required": ["path", "old_content", "new_content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_file",
+            "description": "Delete a file or directory inside the workspace (never deletes .git).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative or absolute path of the file or folder to delete.",
+                    }
+                },
+                "required": ["path"],
             },
         },
     },
@@ -224,6 +241,36 @@ def tool_write_file(path: str, content: str) -> str:
         return f"Error writing file: {exc}"
 
 
+def tool_delete_file(path: str) -> str:
+    import shutil
+
+    if not path or not path.strip():
+        return "Error: empty path."
+    base = Path.cwd().resolve()
+    target = _resolve(path).resolve()
+
+    # Safety guards: never delete workspace root itself, anything outside workspace, or .git
+    if target == base:
+        return "Error: refusing to delete workspace root directory itself; delete individual files/subfolders instead."
+    if target.name == ".git" or ".git" in target.parts:
+        return "Error: refusing to delete .git repository metadata."
+    try:
+        target.relative_to(base)
+    except ValueError:
+        return f"Error: refusing to delete path outside current workspace ({base}): {target}"
+
+    if not target.exists():
+        return f"Error: path not found: {target}"
+    try:
+        if target.is_dir():
+            shutil.rmtree(target)
+            return f"OK: deleted directory {target}"
+        target.unlink()
+        return f"OK: deleted file {target}"
+    except OSError as exc:
+        return f"Error deleting {target}: {exc}"
+
+
 def tool_edit_file(path: str, old_content: str, new_content: str) -> str:
     target = _resolve(path)
     if not target.is_file():
@@ -329,6 +376,8 @@ def execute_tool(name: str, arguments: dict[str, Any], max_file_bytes: int = 120
             old_content=str(arguments.get("old_content", "")),
             new_content=str(arguments.get("new_content", "")),
         )
+    if name == "delete_file":
+        return tool_delete_file(path=str(arguments.get("path", "")))
     if name == "search_content":
         return tool_search_content(
             query=str(arguments.get("query", "")),
