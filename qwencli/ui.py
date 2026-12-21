@@ -31,9 +31,9 @@ FG_SELECT = "\x1b[38;2;154;168;255m"   # active slash-command highlight (#9AA8FF
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 MODE_STYLE = {
-    "auto": (FG_AMBER, "auto mode on"),
-    "ask": (FG_CYAN, "ask mode on"),
-    "plan": (FG_GREEN, "plan mode on"),
+    "turbo": (FG_CORAL, "turbo mode on"),
+    "request": (FG_CYAN, "request mode on"),
+    "strict": (FG_AMBER, "strict mode on"),
 }
 
 # Compact 3-line pixel-art mascot inspired by the Claude Code terminal header
@@ -297,7 +297,7 @@ def render_header(
 
     summary = [
         "",
-        f"  {BOLD}{FG_WHITE}Updated:{RESET} {FG_WHITE}6 tools, direct HF Qwen, auto/ask/plan modes{RESET}",
+        f"  {BOLD}{FG_WHITE}Updated:{RESET} {FG_WHITE}6 tools, HF Qwen search, turbo/request/strict modes{RESET}",
         f"  {UNDERLINE}{FG_GRAY}/changelog{RESET}{FG_GRAY} for details · {RESET}{UNDERLINE}{FG_GRAY}/help{RESET}{FG_GRAY} for commands{RESET}",
         "",
     ]
@@ -447,7 +447,7 @@ class ChatScreen:
         self.pin_bottom = False
         self.model = ""
         self.cwd = ""
-        self.mode = "auto"
+        self.mode = "strict"
         self.connected = False
         self.status_label = ""
         self.input_prefix = "> "

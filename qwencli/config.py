@@ -10,14 +10,19 @@ from typing import Any
 
 from .hf_backend import DEFAULT_HF_MODEL
 
-DEFAULT_MODE = "auto"
+DEFAULT_MODE = "strict"
 DEFAULT_DEVICE = "auto"
 DEFAULT_MAX_NEW_TOKENS = 1024
 DEFAULT_TEMPERATURE = 0.2
 DEFAULT_GIT_AUTHOR_NAME = "Claude"
 DEFAULT_GIT_AUTHOR_EMAIL = "noreply@anthropic.com"
 
-VALID_MODES = ("auto", "ask", "plan")
+VALID_MODES = ("strict", "request", "turbo")
+_LEGACY_MODE_MAP = {
+    "auto": "strict",
+    "ask": "request",
+    "plan": "strict",
+}
 CONFIG_FILENAME = "appsettings.json"
 
 
@@ -98,6 +103,7 @@ def load_config(path: str | Path | None = None) -> Config:
             if isinstance(temp, (int, float)) and temp >= 0:
                 cfg.temperature = float(temp)
             mode = str(raw.get("Mode") or raw.get("mode") or cfg.mode).lower()
+            mode = _LEGACY_MODE_MAP.get(mode, mode)
             if mode in VALID_MODES:
                 cfg.mode = mode
             cfg.github_repo = str(raw.get("GitHubRepo") or raw.get("github_repo") or cfg.github_repo)
@@ -118,8 +124,9 @@ def load_config(path: str | Path | None = None) -> Config:
     if env_cache := os.getenv("QWENCLI_CACHE_DIR"):
         cfg.cache_dir = env_cache
     if env_mode := os.getenv("QWENCLI_MODE"):
-        if env_mode.lower() in VALID_MODES:
-            cfg.mode = env_mode.lower()
+        mapped = _LEGACY_MODE_MAP.get(env_mode.lower(), env_mode.lower())
+        if mapped in VALID_MODES:
+            cfg.mode = mapped
     if env_repo := os.getenv("QWENCLI_GITHUB_REPO"):
         cfg.github_repo = env_repo
     if env_author_name := os.getenv("QWENCLI_GIT_AUTHOR_NAME"):

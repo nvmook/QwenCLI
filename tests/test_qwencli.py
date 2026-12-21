@@ -81,14 +81,14 @@ class TestConfig(unittest.TestCase):
             cfg = Config(
                 model="Qwen/Qwen2.5-Coder-7B-Instruct",
                 device="cuda",
-                mode="ask",
+                mode="request",
                 git_author_name="Claude",
             )
             cfg.save(path)
             loaded = load_config(path)
             self.assertEqual(loaded.model, "Qwen/Qwen2.5-Coder-7B-Instruct")
             self.assertEqual(loaded.device, "cuda")
-            self.assertEqual(loaded.mode, "ask")
+            self.assertEqual(loaded.mode, "request")
 
     def test_env_override(self) -> None:
         old = os.environ.get("QWENCLI_MODEL")
@@ -258,14 +258,14 @@ class TestUI(unittest.TestCase):
 
     def test_status_bar_offline_and_ready(self) -> None:
         offline = _strip_ansi(
-            render_status_bar("auto", False, "Not downloaded · run /model", width=80)
+            render_status_bar("strict", False, "Not downloaded · run /model", width=80)
         )
-        self.assertIn("auto mode on", offline)
+        self.assertIn("strict mode on", offline)
         self.assertIn("shift+tab to cycle", offline)
         self.assertIn("Not downloaded · run /model", offline)
 
-        online = _strip_ansi(render_status_bar("plan", True, "HF cuda", width=80))
-        self.assertIn("plan mode on", online)
+        online = _strip_ansi(render_status_bar("turbo", True, "HF cuda", width=80))
+        self.assertIn("turbo mode on", online)
         self.assertIn("HF cuda", online)
 
     def test_spinner_frames_and_shimmer_gradient(self) -> None:
@@ -354,13 +354,57 @@ class TestUI(unittest.TestCase):
 
 class TestAgentCommands(unittest.TestCase):
     def test_mode_cycle_and_commands(self) -> None:
-        agent = QwenAgent(Config(mode="auto"))
-        self.assertEqual(agent.cycle_mode(), "ask")
-        self.assertEqual(agent.cycle_mode(), "plan")
-        self.assertEqual(agent.cycle_mode(), "auto")
-        self.assertTrue(agent.handle_command("/mode plan"))
-        self.assertEqual(agent.config.mode, "plan")
+        agent = QwenAgent(Config(mode="strict"))
+        self.assertEqual(agent.cycle_mode(), "request")
+        self.assertEqual(agent.cycle_mode(), "turbo")
+        self.assertEqual(agent.cycle_mode(), "strict")
+        self.assertTrue(agent.handle_command("/mode turbo"))
+        self.assertEqual(agent.config.mode, "turbo")
         self.assertFalse(agent.handle_command("/exit"))
+
+    def test_turbo_auto_pushes_while_strict_does_not(self) -> None:
+        import subprocess
+
+        old_cwd = Path.cwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                bare = Path(tmp) / "remote.git"
+                work = Path(tmp) / "work"
+                work.mkdir()
+                subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+                subprocess.run(["git", "init"], cwd=work, check=True, capture_output=True)
+                subprocess.run(
+                    ["git", "remote", "add", "origin", str(bare)],
+                    cwd=work,
+                    check=True,
+                    capture_output=True,
+                )
+                os.chdir(work)
+                (work / "a.txt").write_text("1", encoding="utf-8")
+
+                # strict mode: never auto-pushes after work
+                strict_agent = QwenAgent(Config(mode="strict"))
+                strict_agent._maybe_post_turn_push("create a.txt")
+                res_strict = subprocess.run(
+                    ["git", "rev-parse", "--verify", "HEAD"],
+                    cwd=work,
+                    capture_output=True,
+                )
+                self.assertNotEqual(res_strict.returncode, 0)
+
+                # turbo mode: commits as Claude and pushes immediately after work
+                turbo_agent = QwenAgent(Config(mode="turbo"))
+                turbo_agent._maybe_post_turn_push("create a.txt")
+                res_turbo = subprocess.run(
+                    ["git", "log", "-n", "1", "--pretty=format:%an:%s"],
+                    cwd=bare,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertIn("Claude:QwenCLI: create a.txt", res_turbo.stdout)
+            finally:
+                os.chdir(old_cwd)
 
 
 class TestGitHub(unittest.TestCase):

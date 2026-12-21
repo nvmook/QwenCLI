@@ -15,6 +15,7 @@ from .github import (
     connect_github_repo,
     current_remote,
     format_author,
+    has_unpushed_worktree_changes,
 )
 from .hf_backend import (
     HuggingFaceQwenBackend,
@@ -58,7 +59,7 @@ CHANGELOG_TEXT = f"""\
 QwenCLI v{__version__} (by nvmook)
   • Full-screen alternate-buffer TUI (no PowerShell header, no scrolling)
   • Download & run ANY model containing 'qwen' from Hugging Face + local disk / localhost
-  • Shift+Tab mode cycling: auto / ask / plan
+  • Shift+Tab mode cycling: turbo (auto-push) / request (ask permission) / strict (only /push)
   • Streaming generation with Claude Code starburst spinner & orange shimmer
   • Native <tool_call> parsing (6 built-in tools)
   • GitHub integration: /github and /push (commits as Claude)"""
@@ -70,7 +71,7 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/exit", "Exit QwenCLI"),
     ("/github", "Connect current folder to a GitHub repository"),
     ("/help", "Show help and available commands"),
-    ("/mode", "Switch permission mode (auto/ask/plan)"),
+    ("/mode", "Switch mode: turbo (auto-push) / request (ask) / strict (/push only)"),
     ("/model", "Search, select, and download any Qwen model from Hugging Face"),
     ("/push", "Commit all changes as Claude and push to GitHub"),
     ("/save", "Save current settings to appsettings.json"),
@@ -437,25 +438,44 @@ class QwenAgent:
         return True
 
     def _confirm_tool(self, name: str, summary: str) -> bool:
-        if self.config.mode == "auto":
+        if self.config.mode in ("turbo", "strict"):
             return True
-        if self.config.mode == "plan" and name in WRITE_TOOLS:
-            print_info(f"  [plan mode] skipped {name}: {summary}")
-            return False
-        if self.config.mode == "ask" and name in WRITE_TOOLS:
+        if self.config.mode == "request" and name in WRITE_TOOLS:
             print_info(f"  Allow {name} ({summary})?")
             ans = self._prompt_subinput("allow [y/N] > ").lower()
             return ans in ("y", "yes", "д", "да")
         return True
 
     def _active_tools(self) -> list[dict[str, Any]]:
-        if self.config.mode == "plan":
-            return [
-                t
-                for t in TOOL_SCHEMAS
-                if t.get("function", {}).get("name") in READ_ONLY_TOOLS
-            ]
         return TOOL_SCHEMAS
+
+    def _maybe_post_turn_push(self, user_input: str) -> None:
+        """Handle GitHub push after task completion according to turbo/request/strict mode."""
+        if self.config.mode == "strict":
+            return
+        if not has_unpushed_worktree_changes():
+            return
+
+        short_task = " ".join(user_input.strip().splitlines()[:1])[:60]
+        commit_msg = f"QwenCLI: {short_task}" if short_task else "Update via QwenCLI"
+
+        if self.config.mode == "request":
+            print_info("  Uncommitted changes detected. Push to GitHub as Claude?")
+            ans = self._prompt_subinput("push [y/N] > ").lower()
+            if ans not in ("y", "yes", "д", "да"):
+                print_info("  Push skipped (run /push anytime).")
+                return
+
+        ok, msg = commit_and_push_as_author(
+            message=commit_msg,
+            author_name=self.config.git_author_name,
+            author_email=self.config.git_author_email,
+        )
+        prefix = "[turbo] " if self.config.mode == "turbo" else ""
+        if ok:
+            print_success(f"{prefix}{msg}")
+        else:
+            print_error(f"{prefix}{msg}")
 
     def ask_llm(self, user_input: str) -> None:
         self.has_chatted = True
@@ -463,6 +483,7 @@ class QwenAgent:
         base_activity = classify_task_activity(user_input)
         include_tools = should_include_tools(user_input)
         shown_load_note = False
+        wrote_or_ran_tool = False
 
         for iteration in range(self.config.max_tool_iterations):
             started_stream = False
@@ -564,15 +585,19 @@ class QwenAgent:
             self.messages.append(assistant_msg)
 
             if not response.tool_calls:
+                if wrote_or_ran_tool:
+                    self._maybe_post_turn_push(user_input)
                 return
 
             for tc in response.tool_calls:
                 summary = _summarize_args(tc.name, tc.arguments)
                 print_tool_call(tc.name, summary)
                 if not self._confirm_tool(tc.name, summary):
-                    result = f"Skipped by user or {self.config.mode} mode."
+                    result = f"Skipped by user in {self.config.mode} mode."
                     print_tool_result(result, is_error=True)
                 else:
+                    if tc.name in WRITE_TOOLS:
+                        wrote_or_ran_tool = True
                     result = execute_tool(
                         tc.name,
                         tc.arguments,

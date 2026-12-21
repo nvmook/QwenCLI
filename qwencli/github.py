@@ -66,6 +66,17 @@ def current_remote(cwd: Path | None = None) -> str:
     return out if code == 0 else ""
 
 
+def has_unpushed_worktree_changes(cwd: Path | None = None) -> bool:
+    """Return True if cwd is a git repo with an 'origin' remote and uncommitted changes."""
+    work = (cwd or Path.cwd()).resolve()
+    if work == Path.home().resolve():
+        return False
+    if not is_git_repo(work) or not current_remote(work):
+        return False
+    code, out = _run_git(["status", "--porcelain"], cwd=work)
+    return code == 0 and bool(out.strip())
+
+
 def _urls_same_repo(a: str, b: str) -> bool:
     na = a.strip().rstrip("/").removesuffix(".git").lower()
     nb = b.strip().rstrip("/").removesuffix(".git").lower()

@@ -28,7 +28,7 @@
 | 🎨 **Дизайн Claude Code** | Маскот, шапка, строка ввода, закрепляемая внизу экрана после первого сообщения |
 | ✨ **Анимация размышления** | Пульсирующая звёздочка (`· ✢ ✳ ∗ ✻ ✽`), бегущий оранжевый градиент и умные статусы задач |
 | 📋 **Выбор команд (`/`)** | Выпадающее меню с фильтрацией, стрелками `↑`/`↓` и автодополнением по `Tab` |
-| 🔀 **Режимы работы** | Переключение `auto` / `ask` / `plan` по `Shift+Tab` |
+| 🔀 **Режимы (`Shift+Tab` / `/mode`)** | `turbo` — авто-пуш после работы · `request` — запрос разрешений · `strict` — пуш только по `/push` |
 | 🔧 **6 встроенных инструментов** | `run_command`, `read_file`, `write_file`, `edit_file`, `search_content`, `list_directory` |
 | 🐙 **GitHub** | Подключение репозитория (`/github owner/repo`) и пуш коммитов от лица Claude (`/push`) |
 
@@ -125,7 +125,7 @@ copy appsettings.example.json appsettings.json
   "CacheDir": "",
   "MaxNewTokens": 1024,
   "Temperature": 0.2,
-  "Mode": "auto",
+  "Mode": "strict",
   "GitHubRepo": "",
   "GitAuthorName": "Claude",
   "GitAuthorEmail": "noreply@anthropic.com"
@@ -137,7 +137,7 @@ copy appsettings.example.json appsettings.json
 | `QWENCLI_MODEL` | ID модели на Hugging Face, путь к папке или URL localhost |
 | `QWENCLI_DEVICE` | Устройство инференса: `auto`, `cpu`, `cuda`, `mps` |
 | `QWENCLI_CACHE_DIR` | Своя папка для кэша моделей Hugging Face |
-| `QWENCLI_MODE` | Режим прав: `auto`, `ask`, `plan` |
+| `QWENCLI_MODE` | Режим работы: `turbo`, `request`, `strict` |
 | `QWENCLI_GITHUB_REPO` | Репозиторий GitHub (`owner/repo`) |
 | `QWENCLI_GIT_AUTHOR_NAME` | Имя автора коммитов (по умолчанию `Claude`) |
 | `QWENCLI_GIT_AUTHOR_EMAIL` | Email автора коммитов (по умолчанию `noreply@anthropic.com`) |
@@ -162,13 +162,13 @@ copy appsettings.example.json appsettings.json
 ▝▜█████▛▘  Qwen/Qwen2.5-Coder-3B-Instruct · Hugging Face Direct
   ▘▘ ▝▝    C:\Users\User
 
-  Updated: 6 tools, direct HF Qwen, auto/ask/plan modes
+  Updated: 6 tools, HF Qwen search, turbo/request/strict modes
   /changelog for details · /help for commands
 
 ────────────────────────────────────────────────────────────────────────────
 > 
 ────────────────────────────────────────────────────────────────────────────
- ▸▸ auto mode on (shift+tab to cycle)           Not downloaded · run /model
+ ▸▸ strict mode on (shift+tab to cycle)          Not downloaded · run /model
 ```
 
 ### Меню выбора команд (при вводе `/`)
@@ -183,7 +183,7 @@ copy appsettings.example.json appsettings.json
   /exit           Exit QwenCLI
   /github         Connect current folder to a GitHub repository
   /help           Show help and available commands
-  /mode           Switch permission mode (auto/ask/plan)
+  /mode           Switch mode: turbo (auto-push) / request (ask) / strict (/push only)
   /model          Search, select, and download any Qwen model from Hugging Face
   /push           Commit all changes as Claude and push to GitHub
   /save           Save current settings to appsettings.json
