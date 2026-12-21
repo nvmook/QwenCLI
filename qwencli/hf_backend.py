@@ -59,7 +59,17 @@ FALLBACK_QWEN_MODELS: tuple[dict[str, str], ...] = (
     },
 )
 
-TOOL_CALL_TAG_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+TOOL_CALL_TAG_RE = re.compile(r"<tool_call>\s*([\s\S]*?)\s*</tool_call>")
+FENCED_BLOCK_RE = re.compile(r"```(?:json|tool_call|tool)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+
+KNOWN_TOOL_NAMES = {
+    "run_command",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "search_content",
+    "list_directory",
+}
 
 
 @dataclass
@@ -259,40 +269,105 @@ def list_incomplete_qwen_models(custom_cache_dir: str = "") -> list[str]:
     return found
 
 
+def _extract_call_from_obj(payload: Any, idx: int) -> ToolCall | None:
+    if not isinstance(payload, dict):
+        return None
+    name = payload.get("name") or payload.get("tool") or payload.get("function")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    name = name.strip()
+    has_args_key = any(k in payload for k in ("arguments", "parameters", "args"))
+    if name not in KNOWN_TOOL_NAMES and not has_args_key:
+        return None
+
+    args = (
+        payload.get("arguments")
+        if "arguments" in payload
+        else payload.get("parameters", payload.get("args", {}))
+    )
+    if isinstance(args, str):
+        try:
+            loaded = json.loads(args)
+            args = loaded if isinstance(loaded, dict) else {}
+        except json.JSONDecodeError:
+            args = {}
+    if not isinstance(args, dict):
+        args = {}
+
+    return ToolCall(
+        id=f"call_{idx}",
+        name=name,
+        arguments=args,
+        raw_arguments=json.dumps(args, ensure_ascii=False),
+    )
+
+
 def parse_tool_calls(text: str) -> tuple[str, list[ToolCall]]:
-    """Extract `<tool_call>{...}</tool_call>` blocks produced by Qwen Instruct models."""
+    """Extract tool calls from `<tool_call>`, fenced ```json``` blocks, or raw JSON objects."""
     tool_calls: list[ToolCall] = []
 
-    def _replace(match: re.Match[str]) -> str:
-        raw_json = match.group(1).strip()
+    def _try_parse_json_payload(raw_json: str) -> list[ToolCall]:
+        raw_json = raw_json.strip()
+        if not raw_json:
+            return []
         try:
             payload = json.loads(raw_json)
         except json.JSONDecodeError:
+            return []
+        items = payload if isinstance(payload, list) else [payload]
+        extracted: list[ToolCall] = []
+        for item in items:
+            tc = _extract_call_from_obj(item, len(tool_calls) + len(extracted))
+            if tc is None:
+                return []
+            extracted.append(tc)
+        return extracted
+
+    # 1. Explicit <tool_call>...</tool_call> tags
+    def _replace_tag(match: re.Match[str]) -> str:
+        calls = _try_parse_json_payload(match.group(1))
+        if not calls:
             return match.group(0)
-        if not isinstance(payload, dict) or not payload.get("name"):
-            return match.group(0)
-        args = payload.get("arguments") or {}
-        if isinstance(args, str):
-            try:
-                loaded = json.loads(args)
-                args = loaded if isinstance(loaded, dict) else {}
-            except json.JSONDecodeError:
-                args = {}
-        if not isinstance(args, dict):
-            args = {}
-        idx = len(tool_calls)
-        tool_calls.append(
-            ToolCall(
-                id=f"call_{idx}",
-                name=str(payload["name"]),
-                arguments=args,
-                raw_arguments=json.dumps(args, ensure_ascii=False),
-            )
-        )
+        tool_calls.extend(calls)
         return ""
 
-    cleaned = TOOL_CALL_TAG_RE.sub(_replace, text).strip()
-    return cleaned, tool_calls
+    cleaned = TOOL_CALL_TAG_RE.sub(_replace_tag, text)
+
+    # 2. Fenced ```json { "name": "write_file", "arguments": ... } ``` blocks
+    def _replace_fence(match: re.Match[str]) -> str:
+        calls = _try_parse_json_payload(match.group(1))
+        if not calls:
+            return match.group(0)
+        tool_calls.extend(calls)
+        return ""
+
+    cleaned = FENCED_BLOCK_RE.sub(_replace_fence, cleaned)
+
+    # 3. Bare JSON objects (e.g. when skip_special_tokens strips <tool_call> tags)
+    decoder = json.JSONDecoder()
+    pos = 0
+    pieces: list[str] = []
+    while pos < len(cleaned):
+        brace = cleaned.find("{", pos)
+        if brace == -1:
+            pieces.append(cleaned[pos:])
+            break
+        pieces.append(cleaned[pos:brace])
+        try:
+            obj, end_idx = decoder.raw_decode(cleaned, brace)
+        except json.JSONDecodeError:
+            pieces.append("{")
+            pos = brace + 1
+            continue
+        tc = _extract_call_from_obj(obj, len(tool_calls))
+        if tc is not None and tc.name in KNOWN_TOOL_NAMES:
+            tool_calls.append(tc)
+            pos = end_idx
+        else:
+            pieces.append(cleaned[brace:end_idx])
+            pos = end_idx
+
+    return "".join(pieces).strip(), tool_calls
 
 
 def format_tools_prompt(tools: list[dict[str, Any]] | None) -> str:

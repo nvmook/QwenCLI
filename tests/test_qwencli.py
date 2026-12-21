@@ -9,7 +9,7 @@ from pathlib import Path
 
 from qwencli.agent import QwenAgent, should_include_tools
 from qwencli.config import Config, load_config
-from qwencli.github import format_author, normalize_repo_url
+from qwencli.github import extract_repo_name, format_author, normalize_repo_url
 from qwencli.hf_backend import (
     DEFAULT_HF_MODEL,
     FALLBACK_QWEN_MODELS,
@@ -113,6 +113,7 @@ class TestHuggingFaceBackend(unittest.TestCase):
         self.assertFalse(is_valid_qwen_hf_repo("just-a-word"))
 
     def test_parse_tool_calls(self) -> None:
+        # 1) <tool_call> tag
         raw = (
             "Checking files...\n"
             '<tool_call>{"name": "list_directory", "arguments": {"path": "."}}</tool_call>'
@@ -122,6 +123,25 @@ class TestHuggingFaceBackend(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0].name, "list_directory")
         self.assertEqual(calls[0].arguments, {"path": "."})
+
+        # 2) Fenced ```json ... ``` block (common on 1.5B/3B Qwen models)
+        fenced = (
+            '```json\n'
+            '{\n  "name": "write_file",\n  "arguments": {\n    "path": "test.md",\n    "content": "h"\n  }\n}\n'
+            '```'
+        )
+        cleaned2, calls2 = parse_tool_calls(fenced)
+        self.assertEqual(cleaned2, "")
+        self.assertEqual(len(calls2), 1)
+        self.assertEqual(calls2[0].name, "write_file")
+        self.assertEqual(calls2[0].arguments, {"path": "test.md", "content": "h"})
+
+        # 3) Bare JSON object with nested braces inside content
+        bare = '{"name": "write_file", "arguments": {"path": "cfg.json", "content": "{\\"k\\": 1}"}}'
+        cleaned3, calls3 = parse_tool_calls(bare)
+        self.assertEqual(cleaned3, "")
+        self.assertEqual(len(calls3), 1)
+        self.assertEqual(calls3[0].arguments["content"], '{"k": 1}')
 
     def test_local_path_and_localhost_helpers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -345,9 +365,10 @@ class TestGitHub(unittest.TestCase):
             "https://github.com/nvmook/QwenCLI.git",
         )
         self.assertEqual(
-            normalize_repo_url("https://github.com/nvmook/QwenCLI.git"),
-            "https://github.com/nvmook/QwenCLI.git",
+            normalize_repo_url("https://github.com/nvmook/testeqwen"),
+            "https://github.com/nvmook/testeqwen.git",
         )
+        self.assertEqual(extract_repo_name("https://github.com/nvmook/testeqwen"), "testeqwen")
 
     def test_format_author_defaults_to_claude(self) -> None:
         self.assertEqual(format_author(), "Claude <noreply@anthropic.com>")

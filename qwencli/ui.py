@@ -455,6 +455,7 @@ class ChatScreen:
         self.menu_lines: list[str] = []
         self.lines: list[str] = []
         self.streaming_line: str | None = None
+        self._stream_start_idx: int | None = None
         self.transient_line: str = ""  # active spinner or single download progress bar
         self._saved_title: str = ""
         self._lock = threading.RLock()
@@ -515,6 +516,7 @@ class ChatScreen:
         self,
         *,
         model: str | None = None,
+        cwd: str | None = None,
         mode: str | None = None,
         connected: bool | None = None,
         status_label: str | None = None,
@@ -522,10 +524,11 @@ class ChatScreen:
         with self._lock:
             if model is not None:
                 self.model = model
-                # Refresh model line in the initial header if present
-                if len(self.lines) >= 3:
-                    new_hdr = render_header(model=self.model, cwd=self.cwd).split("\n")
-                    self.lines[: len(new_hdr)] = new_hdr
+            if cwd is not None:
+                self.cwd = cwd
+            if (model is not None or cwd is not None) and len(self.lines) >= 3:
+                new_hdr = render_header(model=self.model, cwd=self.cwd).split("\n")
+                self.lines[: len(new_hdr)] = new_hdr
             if mode is not None:
                 self.mode = mode
             if connected is not None:
@@ -545,12 +548,14 @@ class ChatScreen:
 
     def start_stream(self, prefix: str = f"{FG_CORAL}●{RESET} ") -> None:
         with self._lock:
+            self._stream_start_idx = len(self.lines)
             self.streaming_line = prefix
             self.render()
 
     def append_stream(self, token: str) -> None:
         with self._lock:
             if self.streaming_line is None:
+                self._stream_start_idx = len(self.lines)
                 self.streaming_line = f"{FG_CORAL}●{RESET} "
             parts = token.split("\n")
             self.streaming_line += parts[0]
@@ -559,11 +564,27 @@ class ChatScreen:
                 self.streaming_line = f"  {extra}"
             self.render()
 
-    def finish_stream(self) -> None:
+    def finish_stream(self, cleaned_text: str | None = None) -> None:
         with self._lock:
+            if cleaned_text is not None and self._stream_start_idx is not None:
+                # Replace raw streamed lines (which may have contained tool-call JSON) with clean text
+                del self.lines[self._stream_start_idx :]
+                self.streaming_line = None
+                self._stream_start_idx = None
+                stripped = cleaned_text.strip()
+                if stripped:
+                    sub_lines = stripped.split("\n")
+                    self.lines.append(f"{FG_CORAL}●{RESET} {sub_lines[0]}")
+                    for extra in sub_lines[1:]:
+                        self.lines.append(f"  {extra}")
+                    self.lines.append("")
+                self.render()
+                return
+
             if self.streaming_line is not None:
                 self.lines.append(self.streaming_line)
                 self.streaming_line = None
+            self._stream_start_idx = None
             self.lines.append("")
             self.render()
 

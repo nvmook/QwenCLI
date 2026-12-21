@@ -137,6 +137,7 @@ class QwenAgent:
         if SCREEN.active:
             SCREEN.update_state(
                 model=self.config.model,
+                cwd=str(Path.cwd()),
                 mode=self.config.mode,
                 connected=self.ready,
                 status_label=self.status_label,
@@ -402,6 +403,7 @@ class QwenAgent:
                 ok, msg = connect_github_repo(arg)
                 if ok:
                     self.config.github_repo = arg
+                    self.refresh_status()
                     print_success(msg)
                     print_info(
                         f"Commit author: {format_author(self.config.git_author_name, self.config.git_author_email)}"
@@ -464,23 +466,44 @@ class QwenAgent:
 
         for iteration in range(self.config.max_tool_iterations):
             started_stream = False
+            suppress_raw_tool = False
+            lead_buf = ""
             activity = base_activity if iteration == 0 else "Processing tool output"
             spinner = ThinkingSpinner(activity=activity)
             spinner.start()
 
+            def _looks_like_tool_start(s: str) -> bool:
+                st = s.lstrip()
+                return st.startswith(("<tool_call", "```json", "```tool", '{"name"', "{\n"))
+
             def _on_token(token: str) -> None:
-                nonlocal started_stream, shown_load_note
+                nonlocal started_stream, shown_load_note, suppress_raw_tool, lead_buf
+                if suppress_raw_tool:
+                    return
                 if not started_stream:
+                    lead_buf += token
+                    st = lead_buf.lstrip()
+                    # Wait briefly on leading chars so pure tool-call JSON never flashes on screen
+                    if len(st) < 12 and any(
+                        p.startswith(st) for p in ("<tool_call", "```json", "```tool", '{"name"', "{\n")
+                    ):
+                        return
+                    if _looks_like_tool_start(st):
+                        suppress_raw_tool = True
+                        return
                     spinner.stop(print_summary=True)
                     if not shown_load_note and self.backend.last_load_note:
                         print_info(f"  ! {self.backend.last_load_note}")
                         shown_load_note = True
                     if SCREEN.active:
                         SCREEN.start_stream(f"{FG_CORAL}●{RESET} ")
+                        SCREEN.append_stream(lead_buf)
                     else:
-                        sys.stdout.write(f"{FG_CORAL}●{RESET} ")
+                        sys.stdout.write(f"{FG_CORAL}●{RESET} {lead_buf}")
                         sys.stdout.flush()
                     started_stream = True
+                    return
+
                 if SCREEN.active:
                     SCREEN.append_stream(token)
                 else:
@@ -495,14 +518,24 @@ class QwenAgent:
                 )
             finally:
                 if not started_stream:
-                    spinner.stop(print_summary=False)
+                    spinner.stop(print_summary=(not bool( getattr(locals().get("response"), "error", True) )))
 
             if started_stream:
                 if SCREEN.active:
-                    SCREEN.finish_stream()
+                    SCREEN.finish_stream(
+                        cleaned_text=response.content if response.tool_calls else None
+                    )
                 else:
                     sys.stdout.write("\n")
                     sys.stdout.flush()
+            elif not response.error and response.content:
+                # Edge case: short response buffered in lead_buf (<12 chars) or prose + suppressed tool block
+                if SCREEN.active:
+                    SCREEN.start_stream(f"{FG_CORAL}●{RESET} ")
+                    SCREEN.append_stream(response.content)
+                    SCREEN.finish_stream()
+                else:
+                    print(f"{FG_CORAL}●{RESET} {response.content}")
 
             if response.error:
                 self.refresh_status()
