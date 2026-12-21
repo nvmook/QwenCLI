@@ -9,7 +9,12 @@ from pathlib import Path
 
 from qwencli.agent import QwenAgent, should_include_tools
 from qwencli.config import Config, load_config
-from qwencli.github import extract_repo_name, format_author, normalize_repo_url
+from qwencli.github import (
+    commit_and_push_as_author,
+    extract_repo_name,
+    format_author,
+    normalize_repo_url,
+)
 from qwencli.hf_backend import (
     DEFAULT_HF_MODEL,
     FALLBACK_QWEN_MODELS,
@@ -372,6 +377,36 @@ class TestGitHub(unittest.TestCase):
 
     def test_format_author_defaults_to_claude(self) -> None:
         self.assertEqual(format_author(), "Claude <noreply@anthropic.com>")
+
+    def test_commit_works_without_global_git_identity(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bare = Path(tmp) / "remote.git"
+            work = Path(tmp) / "work"
+            work.mkdir()
+            subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+            subprocess.run(["git", "init"], cwd=work, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "remote", "add", "origin", str(bare)],
+                cwd=work,
+                check=True,
+                capture_output=True,
+            )
+            (work / "test.md").write_text("Test.", encoding="utf-8")
+            ok, msg = commit_and_push_as_author("add test.md", cwd=work)
+            self.assertTrue(ok, msg)
+            log = subprocess.run(
+                ["git", "log", "-n", "1", "--pretty=format:%an <%ae> | %cn <%ce>"],
+                cwd=work,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            self.assertEqual(
+                log,
+                "Claude <noreply@anthropic.com> | Claude <noreply@anthropic.com>",
+            )
 
 
 class TestInstaller(unittest.TestCase):

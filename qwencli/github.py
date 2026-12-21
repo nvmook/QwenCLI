@@ -178,7 +178,16 @@ def commit_and_push_as_author(
     author = format_author(author_name, author_email)
     commit_msg = message.strip() or "Update via QwenCLI"
     code, out = _run_git(
-        ["commit", f"--author={author}", "-m", commit_msg],
+        [
+            "-c",
+            f"user.name={author_name}",
+            "-c",
+            f"user.email={author_email}",
+            "commit",
+            f"--author={author}",
+            "-m",
+            commit_msg,
+        ],
         cwd=work,
     )
     if code != 0:
