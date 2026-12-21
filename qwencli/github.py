@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -84,6 +85,102 @@ def has_unpushed_worktree_changes(cwd: Path | None = None) -> bool:
         return False
     code, out = _run_git(["status", "--porcelain"], cwd=work)
     return code == 0 and bool(out.strip())
+
+
+def build_fallback_commit_message(cwd: Path | None = None) -> str:
+    """Build a clean file-based fallback commit message from `git status --porcelain`."""
+    work = (cwd or Path.cwd()).resolve()
+    code, out = _run_git(["status", "--porcelain"], cwd=work)
+    if code != 0 or not out.strip():
+        return "Update project files"
+
+    added: list[str] = []
+    deleted: list[str] = []
+    modified: list[str] = []
+    for raw in out.splitlines():
+        if len(raw) < 4:
+            continue
+        xy = raw[:2]
+        path_part = raw[3:].strip().strip('"')
+        if " -> " in path_part:
+            path_part = path_part.split(" -> ", 1)[1]
+        name = Path(path_part).name or path_part
+        if "?" in xy or "A" in xy:
+            added.append(name)
+        elif "D" in xy:
+            deleted.append(name)
+        else:
+            modified.append(name)
+
+    if added and not modified and not deleted:
+        verb, names = "Add", added
+    elif deleted and not added and not modified:
+        verb, names = "Remove", deleted
+    else:
+        verb, names = "Update", (modified + added + deleted)
+
+    shown = ", ".join(dict.fromkeys(names))
+    if len(shown) > 55:
+        unique = list(dict.fromkeys(names))
+        shown = f"{', '.join(unique[:2])} and {len(unique) - 2} more"
+    return f"{verb} {shown}" if shown else "Update project files"
+
+
+def get_git_changes_summary(cwd: Path | None = None, max_chars: int = 2400) -> str:
+    """Collect a compact git status + diff summary for AI commit message generation."""
+    work = (cwd or Path.cwd()).resolve()
+    _, status_out = _run_git(["status", "--short"], cwd=work)
+    _, diff_out = _run_git(["diff", "HEAD"], cwd=work)
+    if not diff_out:
+        _, diff_out = _run_git(["diff"], cwd=work)
+
+    untracked_previews: list[str] = []
+    code, untracked_out = _run_git(
+        ["ls-files", "--others", "--exclude-standard"], cwd=work
+    )
+    if code == 0 and untracked_out.strip():
+        for rel in untracked_out.splitlines()[:5]:
+            fpath = work / rel.strip()
+            if fpath.is_file():
+                try:
+                    if fpath.stat().st_size <= 8000:
+                        snippet = fpath.read_text(encoding="utf-8", errors="replace")[:400]
+                        untracked_previews.append(f"New file {rel}:\n{snippet}")
+                except OSError:
+                    pass
+
+    combined = f"Status:\n{status_out}\n"
+    if diff_out:
+        combined += f"\nDiff:\n{diff_out[:1600]}\n"
+    if untracked_previews:
+        combined += "\n" + "\n".join(untracked_previews)
+    return combined[:max_chars].strip()
+
+
+_THINK_TAG_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
+
+
+def clean_generated_commit_message(raw: str, fallback: str = "Update project files") -> str:
+    """Sanitize LLM output into a clean single-line Git commit subject."""
+    text = _THINK_TAG_RE.sub("", raw or "")
+    if "<think>" in text.lower():
+        text = text.split("</think>")[-1] if "</think>" in text.lower() else ""
+    text = re.sub(r"```[a-zA-Z0-9_-]*", "", text).strip()
+
+    for line in text.splitlines():
+        candidate = line.strip()
+        if not candidate:
+            continue
+        for prefix in ("commit message:", "message:", "subject:", "коммит:", "описание:"):
+            if candidate.lower().startswith(prefix):
+                candidate = candidate[len(prefix) :].strip()
+        candidate = candidate.strip("`'\" \t-•*")
+        if len(candidate) >= 3:
+            if len(candidate) > 84:
+                candidate = candidate[:81].rstrip() + "..."
+            return candidate
+
+    return fallback
 
 
 def _urls_same_repo(a: str, b: str) -> bool:

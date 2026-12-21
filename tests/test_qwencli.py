@@ -10,6 +10,8 @@ from pathlib import Path
 from qwencli.agent import QwenAgent, should_include_tools
 from qwencli.config import Config, load_config
 from qwencli.github import (
+    build_fallback_commit_message,
+    clean_generated_commit_message,
     commit_and_push_as_author,
     extract_repo_name,
     format_author,
@@ -388,7 +390,7 @@ class TestAgentCommands(unittest.TestCase):
 
                 # strict mode: never auto-pushes after work
                 strict_agent = QwenAgent(Config(mode="strict"))
-                strict_agent._maybe_post_turn_push("create a.txt")
+                strict_agent._maybe_post_turn_push()
                 res_strict = subprocess.run(
                     ["git", "rev-parse", "--verify", "HEAD"],
                     cwd=work,
@@ -396,9 +398,10 @@ class TestAgentCommands(unittest.TestCase):
                 )
                 self.assertNotEqual(res_strict.returncode, 0)
 
-                # turbo mode: commits as QwenCLI and pushes immediately after work
+                # turbo mode: AI invents commit message (never copies raw user prompt!) and pushes
                 turbo_agent = QwenAgent(Config(mode="turbo"))
-                turbo_agent._maybe_post_turn_push("create a.txt")
+                turbo_agent._generate_commit_message = lambda: "Add initial a.txt configuration file"  # type: ignore[method-assign]
+                turbo_agent._maybe_post_turn_push()
                 res_turbo = subprocess.run(
                     ["git", "log", "-n", "1", "--pretty=format:%an:%s"],
                     cwd=bare,
@@ -406,7 +409,10 @@ class TestAgentCommands(unittest.TestCase):
                     capture_output=True,
                     text=True,
                 )
-                self.assertIn("QwenCLI:QwenCLI: create a.txt", res_turbo.stdout)
+                self.assertEqual(
+                    res_turbo.stdout.strip(),
+                    "QwenCLI:Add initial a.txt configuration file",
+                )
             finally:
                 os.chdir(old_cwd)
 
@@ -427,6 +433,24 @@ class TestGitHub(unittest.TestCase):
         self.assertEqual(
             format_author(), "QwenCLI <qwencli@users.noreply.github.com>"
         )
+
+    def test_ai_commit_message_sanitizer_and_fallback(self) -> None:
+        raw = "<think>Let me inspect the diff...</think>\n```text\nCommit message: \"Add user authentication middleware\"\n```"
+        self.assertEqual(
+            clean_generated_commit_message(raw),
+            "Add user authentication middleware",
+        )
+        self.assertEqual(
+            clean_generated_commit_message("", fallback="Add test.md"),
+            "Add test.md",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            import subprocess
+
+            subprocess.run(["git", "init"], cwd=work, check=True, capture_output=True)
+            (work / "test.md").write_text("hello", encoding="utf-8")
+            self.assertEqual(build_fallback_commit_message(work), "Add test.md")
 
     def test_commit_works_without_global_git_identity(self) -> None:
         import subprocess

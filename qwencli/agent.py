@@ -11,10 +11,13 @@ from typing import Any
 from . import __version__
 from .config import Config, VALID_MODES, load_config
 from .github import (
+    build_fallback_commit_message,
+    clean_generated_commit_message,
     commit_and_push_as_author,
     connect_github_repo,
     current_remote,
     format_author,
+    get_git_changes_summary,
     has_unpushed_worktree_changes,
     launch_github_bot_creator,
     resolve_github_identity,
@@ -433,13 +436,14 @@ class QwenAgent:
             return True
 
         if cmd == "/push":
+            commit_msg = arg or self._generate_commit_message()
             ok, msg = commit_and_push_as_author(
-                message=arg or "Update via QwenCLI",
+                message=commit_msg,
                 author_name=self.config.git_author_name,
                 author_email=self.config.git_author_email,
             )
             if ok:
-                print_success(msg)
+                print_success(f'{msg} ("{commit_msg}")')
             else:
                 print_error(msg)
             return True
@@ -459,15 +463,53 @@ class QwenAgent:
     def _active_tools(self) -> list[dict[str, Any]]:
         return TOOL_SCHEMAS
 
-    def _maybe_post_turn_push(self, user_input: str) -> None:
+    def _generate_commit_message(self) -> str:
+        """Let the AI invent a concise commit message from the actual git diff (never user's raw prompt)."""
+        fallback = build_fallback_commit_message()
+        if not (self.backend.is_loaded or is_localhost_url(self.config.model)):
+            return fallback
+
+        diff_summary = get_git_changes_summary()
+        if not diff_summary:
+            return fallback
+
+        commit_prompt = [
+            {
+                "role": "system",
+                "content": (
+                    "You write concise, single-line Git commit messages in English "
+                    "(imperative mood, max 72 characters, no quotes, no markdown, no explanation)."
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    "Write a 1-line Git commit message describing these repository changes:\n\n"
+                    f"{diff_summary}\n\nCommit message:"
+                ),
+            },
+        ]
+
+        prev_max = self.backend.max_new_tokens
+        spinner = ThinkingSpinner(activity="Writing commit message")
+        spinner.start()
+        try:
+            self.backend.max_new_tokens = min(prev_max, 96)
+            resp = self.backend.generate_stream(messages=commit_prompt, tools=None)
+        finally:
+            self.backend.max_new_tokens = prev_max
+            spinner.stop(print_summary=False)
+
+        if resp.error or not resp.content.strip():
+            return fallback
+        return clean_generated_commit_message(resp.content, fallback=fallback)
+
+    def _maybe_post_turn_push(self) -> None:
         """Handle GitHub push after task completion according to turbo/request/strict mode."""
         if self.config.mode == "strict":
             return
         if not has_unpushed_worktree_changes():
             return
-
-        short_task = " ".join(user_input.strip().splitlines()[:1])[:60]
-        commit_msg = f"QwenCLI: {short_task}" if short_task else "Update via QwenCLI"
 
         if self.config.mode == "request":
             print_info("  Uncommitted changes detected. Push to GitHub as QwenCLI?")
@@ -476,6 +518,7 @@ class QwenAgent:
                 print_info("  Push skipped (run /push anytime).")
                 return
 
+        commit_msg = self._generate_commit_message()
         ok, msg = commit_and_push_as_author(
             message=commit_msg,
             author_name=self.config.git_author_name,
@@ -483,7 +526,7 @@ class QwenAgent:
         )
         prefix = "[turbo] " if self.config.mode == "turbo" else ""
         if ok:
-            print_success(f"{prefix}{msg}")
+            print_success(f'{prefix}{msg} ("{commit_msg}")')
         else:
             print_error(f"{prefix}{msg}")
 
@@ -596,7 +639,7 @@ class QwenAgent:
 
             if not response.tool_calls:
                 if wrote_or_ran_tool:
-                    self._maybe_post_turn_push(user_input)
+                    self._maybe_post_turn_push()
                 return
 
             for tc in response.tool_calls:
