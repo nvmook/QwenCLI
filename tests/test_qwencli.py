@@ -14,8 +14,11 @@ from qwencli.hf_backend import (
     DEFAULT_HF_MODEL,
     OFFICIAL_QWEN_MODELS,
     hf_dependencies_available,
+    is_hf_repo_cached,
     is_local_path_model,
     is_localhost_url,
+    list_cached_qwen_models,
+    list_incomplete_qwen_models,
     normalize_chat_endpoint,
     parse_tool_calls,
 )
@@ -124,6 +127,48 @@ class TestHuggingFaceBackend(unittest.TestCase):
             normalize_chat_endpoint("http://127.0.0.1:1234/v1"),
             "http://127.0.0.1:1234/v1/chat/completions",
         )
+
+    def test_incomplete_vs_complete_hf_cache_detection(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1) Interrupted download: has .incomplete blob and no weights
+            inc_repo = root / "models--Qwen--Qwen3-8B"
+            (inc_repo / "blobs").mkdir(parents=True)
+            (inc_repo / "blobs" / "abc.incomplete").write_bytes(b"part")
+            (inc_repo / "snapshots" / "s1").mkdir(parents=True)
+            (inc_repo / "snapshots" / "s1" / "config.json").write_text("{}")
+
+            # 2) Complete sharded download: all indexed shards exist, no .incomplete
+            ok_repo = root / "models--Qwen--Qwen2.5-Coder-3B-Instruct"
+            snap = ok_repo / "snapshots" / "s2"
+            snap.mkdir(parents=True)
+            (snap / "config.json").write_text("{}")
+            (snap / "model.safetensors.index.json").write_text(
+                json.dumps(
+                    {
+                        "weight_map": {
+                            "layer.0": "model-00001-of-00002.safetensors",
+                            "layer.1": "model-00002-of-00002.safetensors",
+                        }
+                    }
+                )
+            )
+            (snap / "model-00001-of-00002.safetensors").write_bytes(b"w1")
+            (snap / "model-00002-of-00002.safetensors").write_bytes(b"w2")
+
+            self.assertFalse(is_hf_repo_cached("Qwen/Qwen3-8B", tmp))
+            self.assertTrue(is_hf_repo_cached("Qwen/Qwen2.5-Coder-3B-Instruct", tmp))
+            self.assertEqual(
+                list_cached_qwen_models(tmp),
+                ["Qwen/Qwen2.5-Coder-3B-Instruct"],
+            )
+            self.assertEqual(
+                list_incomplete_qwen_models(tmp),
+                ["Qwen/Qwen3-8B"],
+            )
 
 
 class TestTools(unittest.TestCase):

@@ -23,6 +23,7 @@ from .hf_backend import (
     is_local_path_model,
     is_localhost_url,
     list_cached_qwen_models,
+    list_incomplete_qwen_models,
 )
 from .installer import detect_nvidia_gpu, install_dependencies
 from .tools import READ_ONLY_TOOLS, TOOL_SCHEMAS, WRITE_TOOLS, execute_tool
@@ -238,6 +239,7 @@ class QwenAgent:
 
         if cmd == "/model":
             cached = set(list_cached_qwen_models(self.config.cache_dir))
+            incomplete = set(list_incomplete_qwen_models(self.config.cache_dir))
 
             def _select_and_download(target: str) -> None:
                 self.config.model = target
@@ -261,7 +263,8 @@ class QwenAgent:
                         print_error(inst_msg)
                         return
                     print_success(inst_msg)
-                print_info(f"Downloading {target}...")
+                action = "Resuming download of" if target in incomplete else "Downloading"
+                print_info(f"{action} {target}...")
                 progress_cb = SCREEN.set_transient if SCREEN.active else None
                 ok, msg = self.backend.download_model(target, on_progress=progress_cb)
                 self.refresh_status()
@@ -286,7 +289,12 @@ class QwenAgent:
             for i, item in enumerate(OFFICIAL_QWEN_MODELS, start=1):
                 mid = item["id"]
                 mark = "*" if mid == self.config.model else " "
-                tag = " [cached]" if mid in cached else ""
+                if mid in cached:
+                    tag = " [cached]"
+                elif mid in incomplete:
+                    tag = " [incomplete — select to resume]"
+                else:
+                    tag = ""
                 print_info(f"  {mark} {i}. {mid}{tag} — {item['desc']}")
             print_info(
                 "Or enter local folder path (C:\\models\\qwen) or localhost URL (http://localhost:11434)."

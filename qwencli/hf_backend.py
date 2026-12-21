@@ -119,8 +119,54 @@ def hf_cache_dir(custom_dir: str = "") -> Path:
     return Path.home() / ".cache" / "huggingface" / "hub"
 
 
+def _is_snapshot_complete(snap_dir: Path) -> bool:
+    """Verify a Hugging Face snapshot folder actually has config + all weight shards."""
+    if not (snap_dir / "config.json").is_file():
+        return False
+
+    for index_name in ("model.safetensors.index.json", "pytorch_model.bin.index.json"):
+        idx_file = snap_dir / index_name
+        if idx_file.is_file():
+            try:
+                data = json.loads(idx_file.read_text(encoding="utf-8"))
+                weight_map = data.get("weight_map")
+                if not isinstance(weight_map, dict) or not weight_map:
+                    return False
+                shards = {str(v) for v in weight_map.values() if v}
+                return bool(shards) and all((snap_dir / s).is_file() for s in shards)
+            except (OSError, json.JSONDecodeError):
+                return False
+
+    has_weights = any(snap_dir.glob("*.safetensors")) or any(snap_dir.glob("*.bin"))
+    return has_weights
+
+
+def _repo_cache_state(repo_dir: Path) -> str:
+    """Return 'complete', 'incomplete', or 'missing' for a `models--Org--Name` directory."""
+    if not repo_dir.is_dir():
+        return "missing"
+
+    blobs_dir = repo_dir / "blobs"
+    if blobs_dir.is_dir() and any(blobs_dir.glob("*.incomplete")):
+        return "incomplete"
+
+    snaps_dir = repo_dir / "snapshots"
+    if snaps_dir.is_dir():
+        for snap in snaps_dir.iterdir():
+            if snap.is_dir() and _is_snapshot_complete(snap):
+                return "complete"
+
+    return "incomplete"
+
+
+def is_hf_repo_cached(repo_id: str, custom_cache_dir: str = "") -> bool:
+    """Return True ONLY if all weight files of `repo_id` are completely downloaded."""
+    repo_dir = hf_cache_dir(custom_cache_dir) / f"models--{repo_id.replace('/', '--')}"
+    return _repo_cache_state(repo_dir) == "complete"
+
+
 def list_cached_qwen_models(custom_cache_dir: str = "") -> list[str]:
-    """List Qwen models already downloaded into the local Hugging Face cache."""
+    """List Qwen models that are 100% completely downloaded in the local HF cache."""
     cache = hf_cache_dir(custom_cache_dir)
     if not cache.is_dir():
         return []
@@ -128,7 +174,21 @@ def list_cached_qwen_models(custom_cache_dir: str = "") -> list[str]:
     for entry in sorted(cache.iterdir()):
         if entry.is_dir() and entry.name.startswith("models--Qwen--"):
             parts = entry.name.split("--", 2)
-            if len(parts) == 3:
+            if len(parts) == 3 and _repo_cache_state(entry) == "complete":
+                found.append(f"{parts[1]}/{parts[2]}")
+    return found
+
+
+def list_incomplete_qwen_models(custom_cache_dir: str = "") -> list[str]:
+    """List Qwen models whose download was interrupted / incomplete."""
+    cache = hf_cache_dir(custom_cache_dir)
+    if not cache.is_dir():
+        return []
+    found: list[str] = []
+    for entry in sorted(cache.iterdir()):
+        if entry.is_dir() and entry.name.startswith("models--Qwen--"):
+            parts = entry.name.split("--", 2)
+            if len(parts) == 3 and _repo_cache_state(entry) == "incomplete":
                 found.append(f"{parts[1]}/{parts[2]}")
     return found
 
@@ -291,9 +351,11 @@ class HuggingFaceQwenBackend:
             return (True, f"Local {self.runtime_device}") if self.is_loaded else (True, "Local disk")
         if self.is_loaded:
             return True, f"HF {self.runtime_device}"
-        cached = list_cached_qwen_models(self.cache_dir)
-        if self.model_id in cached:
+        if is_hf_repo_cached(self.model_id, self.cache_dir):
             return True, "HF cached"
+        incomplete = list_incomplete_qwen_models(self.cache_dir)
+        if self.model_id in incomplete:
+            return False, "Download incomplete · run /model"
         ok, _ = hf_dependencies_available()
         if not ok:
             return False, "HF deps missing · run /model"
@@ -378,25 +440,34 @@ class HuggingFaceQwenBackend:
         thread = threading.Thread(target=_downloader, daemon=True)
         thread.start()
 
-        while not done_event.is_set():
-            current = _dir_size(repo_folder)
-            bar = _render_single_bar(current, total_bytes)
+        try:
+            while not done_event.is_set():
+                current = _dir_size(repo_folder)
+                bar = _render_single_bar(current, total_bytes)
+                if on_progress is not None:
+                    on_progress(f"  {bar}")
+                else:
+                    sys.stdout.write(f"\r\x1b[2K  {bar}")
+                    sys.stdout.flush()
+                time.sleep(0.25)
+        except KeyboardInterrupt:
             if on_progress is not None:
-                on_progress(f"  {bar}")
+                on_progress("")
             else:
-                sys.stdout.write(f"\r\x1b[2K  {bar}")
+                sys.stdout.write("\r\x1b[2K\n")
                 sys.stdout.flush()
-            time.sleep(0.25)
+            return False, f"Download interrupted for {target}. Run /model again to resume."
 
         thread.join()
 
-        if result_holder["error"]:
+        if result_holder["error"] or not is_hf_repo_cached(target, self.cache_dir):
             if on_progress is not None:
                 on_progress("")
             else:
                 sys.stdout.write("\r\x1b[2K")
                 sys.stdout.flush()
-            return False, f"Download failed: {result_holder['error']}"
+            err_detail = result_holder["error"] or "snapshot incomplete"
+            return False, f"Download incomplete ({err_detail}). Run /model to resume."
 
         final_bytes = total_bytes or _dir_size(repo_folder)
         final_bar = f"  {_render_single_bar(final_bytes, final_bytes)}"
@@ -414,6 +485,21 @@ class HuggingFaceQwenBackend:
 
         if self.is_loaded:
             return True, f"Model already loaded: {self.model_id} ({self._runtime_device})"
+
+        if not is_local_path_model(self.model_id) and not is_hf_repo_cached(
+            self.model_id, self.cache_dir
+        ):
+            incomplete = self.model_id in list_incomplete_qwen_models(self.cache_dir)
+            if incomplete:
+                return (
+                    False,
+                    f"Model {self.model_id} download was interrupted (incomplete). "
+                    "Run /model to resume downloading or pick a cached model.",
+                )
+            return (
+                False,
+                f"Model {self.model_id} is not downloaded yet. Run /model to download it first.",
+            )
 
         ok, missing = hf_dependencies_available()
         if not ok:
@@ -471,7 +557,7 @@ class HuggingFaceQwenBackend:
             try:
                 self._tokenizer = AutoTokenizer.from_pretrained(
                     self.model_id,
-                    local_files_only=is_local_path_model(self.model_id),
+                    local_files_only=True,
                     **cache_kwargs,
                 )
                 model_kwargs: dict[str, Any] = {
@@ -479,6 +565,7 @@ class HuggingFaceQwenBackend:
                     "low_cpu_mem_usage": True,
                     "use_safetensors": True,
                     "attn_implementation": "sdpa",
+                    "local_files_only": True,
                     **cache_kwargs,
                 }
                 if target_device == "cuda":
