@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,9 @@ from .github import (
     format_author,
     get_git_changes_summary,
     has_unpushed_worktree_changes,
+    is_git_repo,
     launch_github_bot_creator,
+    normalize_repo_url,
     resolve_github_identity,
 )
 from .hf_backend import (
@@ -205,6 +208,48 @@ class QwenAgent:
                 self.config.save()
             except OSError:
                 pass
+
+    def _remember_repo(self, repo_spec: str) -> None:
+        clean = repo_spec.strip()
+        if not clean:
+            return
+        self.config.github_repo = clean
+        self.config.last_workspace = str(Path.cwd().resolve())
+        norm = normalize_repo_url(clean).lower()
+        deduped = [
+            r for r in self.config.saved_repos if normalize_repo_url(r).lower() != norm
+        ]
+        self.config.saved_repos = [clean, *deduped][:15]
+        self._persist_if_enabled()
+
+    def restore_saved_workspace(self) -> bool:
+        """Auto-switch into the last saved GitHub workspace when launched from ~ or non-git dir."""
+        cwd = Path.cwd().resolve()
+        is_neutral_dir = (
+            cwd == Path.home().resolve()
+            or (cwd / "qwencli" / "__init__.py").is_file()
+            or not is_git_repo(cwd)
+        )
+        if not is_neutral_dir:
+            return False
+
+        if self.config.last_workspace:
+            ws = Path(self.config.last_workspace)
+            if (ws / ".git").is_dir():
+                try:
+                    os.chdir(ws)
+                    return True
+                except OSError:
+                    pass
+
+        if self.config.github_repo:
+            ok, _ = connect_github_repo(self.config.github_repo)
+            if ok:
+                self.config.last_workspace = str(Path.cwd().resolve())
+                self._persist_if_enabled()
+                return True
+
+        return False
 
     def cycle_mode(self) -> str:
         idx = VALID_MODES.index(self.config.mode) if self.config.mode in VALID_MODES else 0
@@ -479,23 +524,56 @@ class QwenAgent:
             res_name, res_email = resolve_github_identity(
                 self.config.git_author_name, self.config.git_author_email
             )
-            if arg:
-                ok, msg = connect_github_repo(arg)
-                if ok:
-                    self.config.github_repo = arg
+
+            def _connect_target(target: str) -> None:
+                target = target.strip()
+                if not target:
+                    return
+                if target.lower() in ("off", "none", "disconnect"):
+                    self.config.github_repo = ""
+                    self.config.last_workspace = ""
                     self._persist_if_enabled()
+                    print_success("Auto-restore disabled (saved repositories kept in list).")
+                    return
+                if target.isdigit():
+                    idx = int(target) - 1
+                    if 0 <= idx < len(self.config.saved_repos):
+                        target = self.config.saved_repos[idx]
+                    else:
+                        print_error(f"Invalid repository number: {target}")
+                        return
+                ok, msg = connect_github_repo(target)
+                if ok:
+                    self._remember_repo(target)
                     self.refresh_status()
                     print_success(msg)
                     print_info(f"Commit author: {format_author(res_name, res_email)}")
                 else:
                     print_error(msg)
+
+            if arg:
+                _connect_target(arg)
+                return True
+
+            remote = current_remote()
+            if remote:
+                print_info(f"Connected GitHub remote: {remote} ({Path.cwd()})")
             else:
-                remote = current_remote()
-                if remote:
-                    print_info(f"Connected GitHub remote: {remote}")
-                else:
-                    print_info("No GitHub remote configured. Usage: /github <owner/repo>")
-                print_info(f"Commit author: {format_author(res_name, res_email)}")
+                print_info("No GitHub remote active in current folder.")
+            print_info(f"Commit author: {format_author(res_name, res_email)}")
+
+            if self.config.saved_repos:
+                print_info("Saved repositories:")
+                active_norm = normalize_repo_url(remote).lower() if remote else ""
+                for idx, repo_item in enumerate(self.config.saved_repos, start=1):
+                    mark = "*" if normalize_repo_url(repo_item).lower() == active_norm else " "
+                    print_info(f"  {mark} {idx}. {repo_item}")
+                if sys.stdin.isatty():
+                    choice = self._prompt_subinput("github # / owner/repo / url / off > ")
+                    if choice:
+                        _connect_target(choice)
+            else:
+                print_info("Usage: /github <owner/repo or https://github.com/...>")
             return True
 
         if cmd == "/push":
@@ -780,6 +858,7 @@ class QwenAgent:
 
     def run(self) -> int:
         enable_ansi()
+        self.restore_saved_workspace()
         self.refresh_status()
 
         # Check missing deps BEFORE entering alternate screen so pip install renders normally

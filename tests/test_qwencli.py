@@ -99,10 +99,35 @@ class TestConfig(unittest.TestCase):
             )
             agent = QwenAgent(cfg)
             agent.handle_command("/mode turbo")
+            agent._remember_repo("https://github.com/nvmook/testeqwen")
             loaded = load_config(path)
             self.assertEqual(loaded.model, "Qwen/Qwen2.5-Coder-7B-Instruct")
             self.assertEqual(loaded.device, "cuda")
             self.assertEqual(loaded.mode, "turbo")
+            self.assertEqual(loaded.github_repo, "https://github.com/nvmook/testeqwen")
+            self.assertIn("https://github.com/nvmook/testeqwen", loaded.saved_repos)
+
+    def test_restore_saved_workspace_on_startup(self) -> None:
+        old_cwd = Path.cwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                neutral = Path(tmp) / "neutral"
+                saved_ws = Path(tmp) / "testeqwen"
+                neutral.mkdir()
+                (saved_ws / ".git").mkdir(parents=True)
+                os.chdir(neutral)
+
+                agent = QwenAgent(
+                    Config(
+                        github_repo="nvmook/testeqwen",
+                        last_workspace=str(saved_ws),
+                    )
+                )
+                restored = agent.restore_saved_workspace()
+                self.assertTrue(restored)
+                self.assertEqual(Path.cwd().resolve(), saved_ws.resolve())
+            finally:
+                os.chdir(old_cwd)
 
     def test_env_override(self) -> None:
         old = os.environ.get("QWENCLI_MODEL")

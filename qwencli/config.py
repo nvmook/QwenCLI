@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +44,8 @@ class Config:
     max_file_bytes: int = 120_000
     max_tool_iterations: int = 12
     github_repo: str = ""
+    last_workspace: str = ""
+    saved_repos: list[str] = field(default_factory=list)
     git_author_name: str = DEFAULT_GIT_AUTHOR_NAME
     git_author_email: str = DEFAULT_GIT_AUTHOR_EMAIL
     config_path: str = ""
@@ -61,6 +63,8 @@ class Config:
             "Temperature": self.temperature,
             "Mode": self.mode,
             "GitHubRepo": self.github_repo,
+            "LastWorkspace": self.last_workspace,
+            "SavedRepos": self.saved_repos,
             "GitAuthorName": self.git_author_name,
             "GitAuthorEmail": self.git_author_email,
         }
@@ -89,7 +93,17 @@ def _apply_dict(cfg: Config, raw: dict[str, Any]) -> None:
     mode = _LEGACY_MODE_MAP.get(mode, mode)
     if mode in VALID_MODES:
         cfg.mode = mode
-    cfg.github_repo = str(raw.get("GitHubRepo") or raw.get("github_repo") or cfg.github_repo)
+    cfg.github_repo = str(
+        raw.get("GitHubRepo") if "GitHubRepo" in raw else raw.get("github_repo", cfg.github_repo)
+    )
+    cfg.last_workspace = str(
+        raw.get("LastWorkspace") if "LastWorkspace" in raw else raw.get("last_workspace", cfg.last_workspace)
+    )
+    saved_raw = raw.get("SavedRepos") if "SavedRepos" in raw else raw.get("saved_repos")
+    if isinstance(saved_raw, list):
+        cfg.saved_repos = [str(x).strip() for x in saved_raw if str(x).strip()]
+    elif cfg.github_repo and cfg.github_repo not in cfg.saved_repos:
+        cfg.saved_repos = [cfg.github_repo]
     cfg.git_author_name = str(
         raw.get("GitAuthorName") or raw.get("git_author_name") or cfg.git_author_name
     )
