@@ -36,9 +36,29 @@ if (Test-Path $VenvPy) {
 Write-Host "Installing QwenCLI package..."
 & $Py -u -m pip install -e .
 
+$ScriptsDir = (& $Py -c "import sysconfig; print(sysconfig.get_path('scripts'))").Trim()
+if ($ScriptsDir -and (Test-Path $ScriptsDir)) {
+    $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $PathParts = @()
+    if ($UserPath) {
+        $PathParts = $UserPath -split ";" | Where-Object { $_ -ne "" }
+    }
+    $ExistsInUser = $PathParts | Where-Object { $_.TrimEnd('\') -ieq $ScriptsDir.TrimEnd('\') }
+    if (-not $ExistsInUser) {
+        $NewUserPath = (@($PathParts) + $ScriptsDir) -join ";"
+        [Environment]::SetEnvironmentVariable("Path", $NewUserPath, "User")
+        Write-Host "Added $ScriptsDir to User PATH." -ForegroundColor Yellow
+    }
+    $SessionParts = $env:Path -split ";" | Where-Object { $_ -ne "" }
+    $ExistsInSession = $SessionParts | Where-Object { $_.TrimEnd('\') -ieq $ScriptsDir.TrimEnd('\') }
+    if (-not $ExistsInSession) {
+        $env:Path = "$ScriptsDir;$env:Path"
+    }
+}
+
 Write-Host ""
 Write-Host "Detecting NVIDIA GPU and installing PyTorch + Hugging Face dependencies..."
 & $Py -u -m qwencli --setup
 
 Write-Host ""
-Write-Host "Done! Run 'qwencli' or 'python -m qwencli' to start." -ForegroundColor Green
+Write-Host "Done! Run 'qwencli' to start (open a new terminal if command is not found yet)." -ForegroundColor Green
