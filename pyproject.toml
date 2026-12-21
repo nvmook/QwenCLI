@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "qwencli-local"
 version = "1.5.0"
-description = "QwenCLI — Local AI coding agent running official Qwen models directly from Hugging Face"
+description = "QwenCLI — Local AI coding agent running any Qwen model from Hugging Face"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"

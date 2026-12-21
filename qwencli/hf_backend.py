@@ -1,4 +1,4 @@
-"""Unified model backend: Hugging Face Qwen, local disk folder, or localhost server."""
+"""Unified model backend: any Qwen model from Hugging Face, local disk folder, or localhost."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 import warnings
 from dataclasses import dataclass, field
@@ -22,39 +23,39 @@ os.environ["USE_HUB_KERNELS"] = "false"
 
 DEFAULT_HF_MODEL = "Qwen/Qwen2.5-Coder-3B-Instruct"
 
-# Curated catalog of official Qwen repositories on Hugging Face
-OFFICIAL_QWEN_MODELS: tuple[dict[str, str], ...] = (
+# Offline fallback suggestions (any Hugging Face repo containing 'qwen' is supported)
+FALLBACK_QWEN_MODELS: tuple[dict[str, str], ...] = (
+    {
+        "id": "Qwen/Qwen3-0.6B",
+        "desc": "Ultra-fast ~1.2 GB",
+    },
     {
         "id": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
-        "desc": "Lightest coder model (~2-3 GB)",
+        "desc": "Coder ~3 GB",
+    },
+    {
+        "id": "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
+        "desc": "Reasoning distill ~3 GB",
     },
     {
         "id": "Qwen/Qwen2.5-Coder-3B-Instruct",
-        "desc": "Balanced coder model (~4-6 GB)",
+        "desc": "Coder ~6 GB",
+    },
+    {
+        "id": "Qwen/Qwen3-4B-Instruct-2507",
+        "desc": "Instruct ~8 GB",
     },
     {
         "id": "Qwen/Qwen2.5-Coder-7B-Instruct",
-        "desc": "Strong coder model (~8-14 GB)",
+        "desc": "Coder ~14 GB",
     },
     {
-        "id": "Qwen/Qwen2.5-Coder-14B-Instruct",
-        "desc": "High-accuracy coder model (~16-28 GB)",
-    },
-    {
-        "id": "Qwen/Qwen2.5-3B-Instruct",
-        "desc": "General-purpose Qwen 2.5 (~4-6 GB)",
-    },
-    {
-        "id": "Qwen/Qwen2.5-7B-Instruct",
-        "desc": "General-purpose Qwen 2.5 (~8-14 GB)",
-    },
-    {
-        "id": "Qwen/Qwen3-4B",
-        "desc": "Official Qwen 3 4B (~5-8 GB)",
+        "id": "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B",
+        "desc": "Reasoning distill ~14 GB",
     },
     {
         "id": "Qwen/Qwen3-8B",
-        "desc": "Official Qwen 3 8B (~9-16 GB)",
+        "desc": "General ~16 GB",
     },
 )
 
@@ -74,6 +75,71 @@ class GenerationResponse:
     content: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     error: str | None = None
+
+
+def is_valid_qwen_hf_repo(repo_id: str) -> bool:
+    """Return True if `repo_id` is a valid Hugging Face `owner/name` containing 'qwen'."""
+    clean = repo_id.strip().strip("/")
+    if "/" not in clean or " " in clean:
+        return False
+    parts = clean.split("/")
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        return False
+    return "qwen" in clean.lower()
+
+
+def _format_downloads(count: int) -> str:
+    if count >= 1_000_000:
+        return f"{count / 1_000_000:.1f}M dl"
+    if count >= 1_000:
+        return f"{count / 1_000:.1f}k dl"
+    return f"{count} dl"
+
+
+def search_hf_qwen_models(query: str = "", limit: int = 10, timeout: float = 4.0) -> list[dict[str, str]]:
+    """Search Hugging Face Hub live for ANY model with 'qwen' in its name."""
+    q = query.strip()
+    search_term = q if "qwen" in q.lower() else f"qwen {q}".strip()
+    params = urllib.parse.urlencode(
+        {
+            "search": search_term,
+            "pipeline_tag": "text-generation",
+            "sort": "downloads",
+            "direction": "-1",
+            "limit": str(max(25, limit * 3)),
+        }
+    )
+    url = f"https://huggingface.co/api/models?{params}"
+    req = urllib.request.Request(url, headers={"User-Agent": "QwenCLI/1.5"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+        if not q:
+            return list(FALLBACK_QWEN_MODELS[:limit])
+        q_low = q.lower()
+        return [m for m in FALLBACK_QWEN_MODELS if q_low in m["id"].lower()][:limit]
+
+    results: list[dict[str, str]] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("id") or "").strip()
+            low = mid.lower()
+            if not is_valid_qwen_hf_repo(mid):
+                continue
+            # Skip raw GGUF / Apple-only MLX repos in default suggestions so transformers can load them directly
+            if low.endswith(("-gguf", "_gguf", "-mlx", "_mlx")) or "gguf" in low.split("/")[-1]:
+                continue
+            dl = int(item.get("downloads") or 0)
+            results.append({"id": mid, "desc": _format_downloads(dl)})
+            if len(results) >= limit:
+                break
+
+    if not results and not q:
+        return list(FALLBACK_QWEN_MODELS[:limit])
+    return results
 
 
 def is_local_path_model(model_id: str) -> bool:
@@ -166,13 +232,13 @@ def is_hf_repo_cached(repo_id: str, custom_cache_dir: str = "") -> bool:
 
 
 def list_cached_qwen_models(custom_cache_dir: str = "") -> list[str]:
-    """List Qwen models that are 100% completely downloaded in the local HF cache."""
+    """List ALL completely downloaded Hugging Face models containing 'qwen' in local cache."""
     cache = hf_cache_dir(custom_cache_dir)
     if not cache.is_dir():
         return []
     found: list[str] = []
     for entry in sorted(cache.iterdir()):
-        if entry.is_dir() and entry.name.startswith("models--Qwen--"):
+        if entry.is_dir() and entry.name.startswith("models--") and "qwen" in entry.name.lower():
             parts = entry.name.split("--", 2)
             if len(parts) == 3 and _repo_cache_state(entry) == "complete":
                 found.append(f"{parts[1]}/{parts[2]}")
@@ -180,13 +246,13 @@ def list_cached_qwen_models(custom_cache_dir: str = "") -> list[str]:
 
 
 def list_incomplete_qwen_models(custom_cache_dir: str = "") -> list[str]:
-    """List Qwen models whose download was interrupted / incomplete."""
+    """List ALL Hugging Face models containing 'qwen' whose download is incomplete."""
     cache = hf_cache_dir(custom_cache_dir)
     if not cache.is_dir():
         return []
     found: list[str] = []
     for entry in sorted(cache.iterdir()):
-        if entry.is_dir() and entry.name.startswith("models--Qwen--"):
+        if entry.is_dir() and entry.name.startswith("models--") and "qwen" in entry.name.lower():
             parts = entry.name.split("--", 2)
             if len(parts) == 3 and _repo_cache_state(entry) == "incomplete":
                 found.append(f"{parts[1]}/{parts[2]}")
@@ -372,15 +438,20 @@ class HuggingFaceQwenBackend:
         model_id: str | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> tuple[bool, str]:
-        """Download an official Qwen repo with a single clean progress bar (no warning spam)."""
+        """Download any Hugging Face repo containing 'qwen' with a single clean progress bar."""
         import sys
         import time
 
-        target = model_id or self.model_id
+        target = (model_id or self.model_id).strip()
         if is_local_path_model(target):
             return True, f"Using local model folder: {target}"
         if is_localhost_url(target):
             return True, f"Using localhost endpoint: {normalize_chat_endpoint(target)}"
+        if not is_valid_qwen_hf_repo(target):
+            return (
+                False,
+                f"Invalid Qwen repo '{target}'. Enter any Hugging Face 'author/model' with 'qwen' in its name.",
+            )
 
         ok, missing = hf_dependencies_available()
         if not ok:

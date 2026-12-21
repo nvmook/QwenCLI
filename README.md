@@ -2,12 +2,12 @@
 <div align="center">
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
-![HuggingFace](https://img.shields.io/badge/Hugging%20Face-Official%20Qwen-FFD21E?style=flat-square&logo=huggingface&logoColor=black)
+![HuggingFace](https://img.shields.io/badge/Hugging%20Face-Any%20Qwen%20Model-FFD21E?style=flat-square&logo=huggingface&logoColor=black)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 ![Version](https://img.shields.io/badge/Version-v1.5.0-orange?style=flat-square)
 
-**Локальный AI-агент в стиле Claude Code: официальный Qwen с Hugging Face, свои модели с диска или localhost**
+**Локальный AI-агент в стиле Claude Code: любая модель Qwen с Hugging Face, свои модели с диска или localhost**
 
 </div>
 
@@ -15,7 +15,7 @@
 
 ## 📖 О проекте
 
-**QwenCLI** — это инструмент командной строки в стиле **Claude Code**. По умолчанию он скачивает и запускает официальные модели **Qwen** напрямую с **Hugging Face** (`Qwen/Qwen2.5-Coder-*`, `Qwen/Qwen3-*`) без сторонних серверов, а при желании позволяет подключить **свою папку с моделью на диске** или **localhost-сервер**.
+**QwenCLI** — это инструмент командной строки в стиле **Claude Code**. Он ищет, скачивает и запускает **любые модели с `qwen` в названии** напрямую с **Hugging Face** (от любых авторов: `Qwen/*`, `deepseek-ai/DeepSeek-R1-Distill-Qwen-*`, `unsloth/*Qwen*` и др.) без сторонних серверов, а также позволяет подключить **свою папку с моделью на диске** или **localhost-сервер**.
 
 ---
 
@@ -23,7 +23,7 @@
 
 | Возможность | Описание |
 |------|------|
-| 🤗 **Модели через `/model`** | Официальные `Qwen/*` с Hugging Face (одна чистая шкала загрузки), папка с диска или `http://localhost:...` |
+| 🤗 **Любой Qwen через `/model`** | Поиск и загрузка любой модели `author/*qwen*` с Hugging Face (одна чистая шкала загрузки), папка с диска или `http://localhost:...` |
 | ⚡ **Автоустановка и GPU** | Одна команда, автоопределение NVIDIA (`cu128`, включая RTX 50xx) и запрос согласия |
 | 🎨 **Дизайн Claude Code** | Маскот, шапка, строка ввода, закрепляемая внизу экрана после первого сообщения |
 | ✨ **Анимация размышления** | Пульсирующая звёздочка (`· ✢ ✳ ∗ ✻ ✽`), бегущий оранжевый градиент и умные статусы задач |
@@ -92,9 +92,9 @@ python -m qwencli
 
 ## 🧠 Выбор модели (`/model`)
 
-Внутри QwenCLI введите `/model` — доступны три варианта:
+Внутри QwenCLI введите `/model` — доступны все варианты:
 
-1. **Официальная модель с Hugging Face** — выберите номер из списка или введите `repo_id` (например `Qwen/Qwen2.5-Coder-3B-Instruct`). Если модели нет в кэше `~/.cache/huggingface/hub`, она скачается с **одной чистой шкалой прогресса**.
+1. **Любая модель с `qwen` на Hugging Face** — выберите из списка популярных, введите любой `author/repo` (например `deepseek-ai/DeepSeek-R1-Distill-Qwen-7B`, `unsloth/Qwen2.5-Coder-3B-Instruct`, `Qwen/Qwen3-4B`) или поисковый запрос (`/model r1 7b`, `/model coder 1.5b`). Если модели нет в кэше `~/.cache/huggingface/hub`, она скачается с **одной чистой шкалой прогресса**.
 2. **Своя модель с диска** — укажите путь к папке с файлами модели:
    ```
    /model C:\models\my-qwen
@@ -184,7 +184,7 @@ copy appsettings.example.json appsettings.json
   /github         Connect current folder to a GitHub repository
   /help           Show help and available commands
   /mode           Switch permission mode (auto/ask/plan)
-  /model          Select and download official Hugging Face Qwen models
+  /model          Search, select, and download any Qwen model from Hugging Face
   /push           Commit all changes as Claude and push to GitHub
   /save           Save current settings to appsettings.json
   ↓ 2 more

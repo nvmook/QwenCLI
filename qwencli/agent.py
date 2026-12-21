@@ -17,13 +17,14 @@ from .github import (
     format_author,
 )
 from .hf_backend import (
-    OFFICIAL_QWEN_MODELS,
     HuggingFaceQwenBackend,
     hf_dependencies_available,
     is_local_path_model,
     is_localhost_url,
+    is_valid_qwen_hf_repo,
     list_cached_qwen_models,
     list_incomplete_qwen_models,
+    search_hf_qwen_models,
 )
 from .installer import detect_nvidia_gpu, install_dependencies
 from .tools import READ_ONLY_TOOLS, TOOL_SCHEMAS, WRITE_TOOLS, execute_tool
@@ -46,8 +47,8 @@ from .ui import (
 )
 
 SYSTEM_PROMPT = (
-    "You are QwenCLI, a local AI coding and DevOps assistant running official Qwen models "
-    "directly from Hugging Face in the style of Claude Code. "
+    "You are QwenCLI, a local AI coding and DevOps assistant running Qwen models "
+    "from Hugging Face in the style of Claude Code. "
     "You help the user inspect, write, edit, search files and run terminal commands inside their workspace. "
     "Respond concisely in the same language as the user. "
     "Use the provided tools when you need to inspect or modify the local repository."
@@ -56,7 +57,7 @@ SYSTEM_PROMPT = (
 CHANGELOG_TEXT = f"""\
 QwenCLI v{__version__} (by nvmook)
   • Full-screen alternate-buffer TUI (no PowerShell header, no scrolling)
-  • Direct Hugging Face backend for official Qwen models + local disk / localhost
+  • Download & run ANY model containing 'qwen' from Hugging Face + local disk / localhost
   • Shift+Tab mode cycling: auto / ask / plan
   • Streaming generation with Claude Code starburst spinner & orange shimmer
   • Native <tool_call> parsing (6 built-in tools)
@@ -70,7 +71,7 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/github", "Connect current folder to a GitHub repository"),
     ("/help", "Show help and available commands"),
     ("/mode", "Switch permission mode (auto/ask/plan)"),
-    ("/model", "Select and download official Hugging Face Qwen models"),
+    ("/model", "Search, select, and download any Qwen model from Hugging Face"),
     ("/push", "Commit all changes as Claude and push to GitHub"),
     ("/save", "Save current settings to appsettings.json"),
     ("/setup", "Auto-detect NVIDIA GPU and install HF dependencies"),
@@ -241,17 +242,58 @@ class QwenAgent:
             cached = set(list_cached_qwen_models(self.config.cache_dir))
             incomplete = set(list_incomplete_qwen_models(self.config.cache_dir))
 
+            def _build_menu_items(query: str = "") -> list[dict[str, str]]:
+                items: list[dict[str, str]] = []
+                seen: set[str] = set()
+                if not query:
+                    for mid in sorted(cached | incomplete):
+                        items.append({"id": mid, "desc": "local HF cache"})
+                        seen.add(mid)
+                for item in search_hf_qwen_models(query=query, limit=10):
+                    if item["id"] not in seen:
+                        items.append(item)
+                        seen.add(item["id"])
+                return items
+
+            def _print_items(items: list[dict[str, str]], title: str) -> None:
+                print_info(title)
+                for i, item in enumerate(items, start=1):
+                    mid = item["id"]
+                    mark = "*" if mid == self.config.model else " "
+                    if mid in cached:
+                        tag = " [cached]"
+                    elif mid in incomplete:
+                        tag = " [incomplete — select to resume]"
+                    else:
+                        tag = ""
+                    print_info(f"  {mark} {i}. {mid}{tag} — {item['desc']}")
+
             def _select_and_download(target: str) -> None:
+                target = target.strip()
+                if is_localhost_url(target):
+                    self.config.model = target
+                    self.backend.model_id = target
+                    self.backend.unload()
+                    self.refresh_status()
+                    print_success(f"Connected to localhost server: {target}")
+                    return
+                if is_local_path_model(target):
+                    self.config.model = target
+                    self.backend.model_id = target
+                    self.backend.unload()
+                    self.refresh_status()
+                    print_success(f"Model set to local folder: {target}")
+                    return
+                if not is_valid_qwen_hf_repo(target):
+                    print_error(
+                        f"'{target}' must be a Hugging Face repo containing 'qwen' (e.g. author/my-qwen-model), a local folder, or http://localhost:..."
+                    )
+                    return
+
                 self.config.model = target
                 self.backend.model_id = target
                 self.backend.unload()
                 self.refresh_status()
-                if is_localhost_url(target):
-                    print_success(f"Connected to localhost server: {target}")
-                    return
-                if is_local_path_model(target):
-                    print_success(f"Model set to local folder: {target}")
-                    return
                 if target in cached:
                     print_success(f"Model set to: {target} [cached]")
                     return
@@ -273,45 +315,54 @@ class QwenAgent:
                 else:
                     print_error(msg)
 
-            if arg:
-                if arg.isdigit():
-                    idx = int(arg) - 1
-                    if 0 <= idx < len(OFFICIAL_QWEN_MODELS):
-                        _select_and_download(OFFICIAL_QWEN_MODELS[idx]["id"])
+            def _resolve_choice(choice: str, current_items: list[dict[str, str]]) -> None:
+                choice = choice.strip()
+                if not choice:
+                    return
+                if choice.isdigit():
+                    idx = int(choice) - 1
+                    if 0 <= idx < len(current_items):
+                        _select_and_download(current_items[idx]["id"])
                     else:
-                        print_error(f"Invalid model index: {arg} (1–{len(OFFICIAL_QWEN_MODELS)})")
-                else:
-                    _select_and_download(arg)
+                        print_error(f"Invalid model number: {choice} (1–{len(current_items)})")
+                    return
+                if is_localhost_url(choice) or is_local_path_model(choice) or "/" in choice:
+                    _select_and_download(choice)
+                    return
+                # Treat free-text without '/' as a live Hugging Face search for '*qwen*' models
+                found = _build_menu_items(query=choice)
+                if not found:
+                    print_error(f"No Hugging Face Qwen models found for '{choice}'.")
+                    return
+                _print_items(found, f"Hugging Face Qwen search results for '{choice}':")
+                if sys.stdin.isatty():
+                    pick = self._prompt_subinput("pick # or author/repo > ")
+                    if pick:
+                        if pick.isdigit():
+                            idx = int(pick) - 1
+                            if 0 <= idx < len(found):
+                                _select_and_download(found[idx]["id"])
+                            else:
+                                print_error(f"Invalid model number: {pick}")
+                        else:
+                            _select_and_download(pick)
+
+            if arg:
+                items = _build_menu_items() if arg.isdigit() else []
+                _resolve_choice(arg, items)
                 return True
 
             print_info(f"Active model: {self.config.model} ({self.status_label})")
-            print_info("Official Hugging Face Qwen models:")
-            for i, item in enumerate(OFFICIAL_QWEN_MODELS, start=1):
-                mid = item["id"]
-                mark = "*" if mid == self.config.model else " "
-                if mid in cached:
-                    tag = " [cached]"
-                elif mid in incomplete:
-                    tag = " [incomplete — select to resume]"
-                else:
-                    tag = ""
-                print_info(f"  {mark} {i}. {mid}{tag} — {item['desc']}")
+            items = _build_menu_items()
+            _print_items(items, "Hugging Face Qwen models (any 'author/*qwen*' repo supported):")
             print_info(
-                "Or enter local folder path (C:\\models\\qwen) or localhost URL (http://localhost:11434)."
+                "Enter number, any HF 'author/*qwen*' repo, search query (e.g. 'r1 7b', 'unsloth'), folder path, or localhost URL."
             )
             if sys.stdin.isatty():
-                choice = self._prompt_subinput("model #/id/path/url > ")
-                if choice:
-                    if choice.isdigit():
-                        idx = int(choice) - 1
-                        if 0 <= idx < len(OFFICIAL_QWEN_MODELS):
-                            _select_and_download(OFFICIAL_QWEN_MODELS[idx]["id"])
-                        else:
-                            print_error(f"Invalid model index: {choice}")
-                    else:
-                        _select_and_download(choice)
+                choice = self._prompt_subinput("model #/repo/search/path/url > ")
+                _resolve_choice(choice, items)
             else:
-                print_info("Use /model <number | repo_id | path | http://localhost:PORT>.")
+                print_info("Use /model <author/*qwen* | search | path | http://localhost:PORT>.")
             return True
 
         if cmd == "/status":
@@ -456,7 +507,7 @@ class QwenAgent:
             if response.error:
                 self.refresh_status()
                 print_error(response.error)
-                print_info("Tip: run /model to choose and download an official Qwen model.")
+                print_info("Tip: run /model to search and download any Qwen model from Hugging Face.")
                 return
 
             self.refresh_status()
@@ -587,7 +638,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="QwenCLI — Local AI Agent with direct Hugging Face Qwen (by nvmook)",
     )
     parser.add_argument("--config", help="Path to appsettings.json")
-    parser.add_argument("--model", help="Official Hugging Face Qwen repo id (e.g. Qwen/Qwen2.5-Coder-3B-Instruct)")
+    parser.add_argument("--model", help="Any Hugging Face Qwen repo id (e.g. author/my-qwen-model), folder, or URL")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda", "mps"), help="Inference device")
     parser.add_argument("--mode", choices=VALID_MODES, help="Initial permission mode")
     parser.add_argument(

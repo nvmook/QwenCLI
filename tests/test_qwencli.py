@@ -12,11 +12,12 @@ from qwencli.config import Config, load_config
 from qwencli.github import format_author, normalize_repo_url
 from qwencli.hf_backend import (
     DEFAULT_HF_MODEL,
-    OFFICIAL_QWEN_MODELS,
+    FALLBACK_QWEN_MODELS,
     hf_dependencies_available,
     is_hf_repo_cached,
     is_local_path_model,
     is_localhost_url,
+    is_valid_qwen_hf_repo,
     list_cached_qwen_models,
     list_incomplete_qwen_models,
     normalize_chat_endpoint,
@@ -98,10 +99,18 @@ class TestConfig(unittest.TestCase):
 
 
 class TestHuggingFaceBackend(unittest.TestCase):
-    def test_catalog_is_official_qwen(self) -> None:
-        self.assertGreaterEqual(len(OFFICIAL_QWEN_MODELS), 4)
-        for item in OFFICIAL_QWEN_MODELS:
-            self.assertTrue(item["id"].startswith("Qwen/"))
+    def test_any_qwen_repo_validation_and_fallback(self) -> None:
+        self.assertGreaterEqual(len(FALLBACK_QWEN_MODELS), 4)
+        for item in FALLBACK_QWEN_MODELS:
+            self.assertTrue(is_valid_qwen_hf_repo(item["id"]))
+
+        # Community / third-party repos containing 'qwen' are accepted
+        self.assertTrue(is_valid_qwen_hf_repo("deepseek-ai/DeepSeek-R1-Distill-Qwen-7B"))
+        self.assertTrue(is_valid_qwen_hf_repo("unsloth/Qwen2.5-Coder-3B-Instruct"))
+        self.assertTrue(is_valid_qwen_hf_repo("nvmook/my-qwen-finetune"))
+        # Non-qwen repos are rejected
+        self.assertFalse(is_valid_qwen_hf_repo("meta-llama/Llama-3-8B"))
+        self.assertFalse(is_valid_qwen_hf_repo("just-a-word"))
 
     def test_parse_tool_calls(self) -> None:
         raw = (
@@ -141,8 +150,8 @@ class TestHuggingFaceBackend(unittest.TestCase):
             (inc_repo / "snapshots" / "s1").mkdir(parents=True)
             (inc_repo / "snapshots" / "s1" / "config.json").write_text("{}")
 
-            # 2) Complete sharded download: all indexed shards exist, no .incomplete
-            ok_repo = root / "models--Qwen--Qwen2.5-Coder-3B-Instruct"
+            # 2) Complete sharded community Qwen download (non-Qwen org!)
+            ok_repo = root / "models--deepseek-ai--DeepSeek-R1-Distill-Qwen-7B"
             snap = ok_repo / "snapshots" / "s2"
             snap.mkdir(parents=True)
             (snap / "config.json").write_text("{}")
@@ -160,10 +169,12 @@ class TestHuggingFaceBackend(unittest.TestCase):
             (snap / "model-00002-of-00002.safetensors").write_bytes(b"w2")
 
             self.assertFalse(is_hf_repo_cached("Qwen/Qwen3-8B", tmp))
-            self.assertTrue(is_hf_repo_cached("Qwen/Qwen2.5-Coder-3B-Instruct", tmp))
+            self.assertTrue(
+                is_hf_repo_cached("deepseek-ai/DeepSeek-R1-Distill-Qwen-7B", tmp)
+            )
             self.assertEqual(
                 list_cached_qwen_models(tmp),
-                ["Qwen/Qwen2.5-Coder-3B-Instruct"],
+                ["deepseek-ai/DeepSeek-R1-Distill-Qwen-7B"],
             )
             self.assertEqual(
                 list_incomplete_qwen_models(tmp),
