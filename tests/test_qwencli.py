@@ -207,6 +207,7 @@ class TestUI(unittest.TestCase):
         rendered = _strip_ansi(spinner.render_frame(tick=10, elapsed=3.2))
         self.assertIn("Combobulating…", rendered)
         self.assertIn("(3s)", rendered)
+        self.assertEqual(_strip_ansi(spinner.render_summary(25.1)), "✻ Thought for 25s")
 
         self.assertEqual(classify_task_activity("привет"), "")
         self.assertEqual(classify_task_activity("почини баг в main.py"), "Debugging")

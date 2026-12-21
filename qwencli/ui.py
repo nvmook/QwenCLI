@@ -105,6 +105,29 @@ THINKING_VERBS = (
 )
 
 
+def set_terminal_title(title: str) -> str:
+    """Set the terminal window/tab title (Win32 SetConsoleTitleW + ANSI OSC 0).
+
+    Returns the previous title on Windows if available so it can be restored on exit.
+    """
+    prev = ""
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            buf = ctypes.create_unicode_buffer(512)
+            if kernel32.GetConsoleTitleW(buf, 512):
+                prev = buf.value
+            kernel32.SetConsoleTitleW(title)
+        except Exception:
+            pass
+    if sys.stdout.isatty():
+        sys.stdout.write(f"\x1b]0;{title}\x07")
+        sys.stdout.flush()
+    return prev
+
+
 def enable_ansi() -> bool:
     """Enable ANSI/VT100 escape sequences on Windows consoles."""
     if os.name != "nt":
@@ -433,6 +456,7 @@ class ChatScreen:
         self.lines: list[str] = []
         self.streaming_line: str | None = None
         self.transient_line: str = ""  # active spinner or single download progress bar
+        self._saved_title: str = ""
         self._lock = threading.RLock()
 
     def enter(self, model: str, cwd: str, mode: str, connected: bool, status_label: str) -> None:
@@ -449,10 +473,13 @@ class ChatScreen:
             self.menu_lines = []
             self.input_text = ""
             if sys.stdout.isatty() and not self.active:
-                # Switch to empty alternate screen buffer (zero scrollback!) & hide wrap
+                self._saved_title = set_terminal_title(__app_name__)
+                # Switch to empty alternate screen buffer (zero scrollback!)
                 sys.stdout.write("\x1b[?1049h\x1b[2J\x1b[H")
                 sys.stdout.flush()
                 self.active = True
+            else:
+                set_terminal_title(__app_name__)
             self.render()
 
     def leave(self) -> None:
@@ -460,7 +487,17 @@ class ChatScreen:
             if self.active and sys.stdout.isatty():
                 sys.stdout.write("\x1b[?25h\x1b[?1049l")
                 sys.stdout.flush()
+                if self._saved_title:
+                    set_terminal_title(self._saved_title)
             self.active = False
+
+    def clear_input(self) -> None:
+        """Immediately clear the prompt input box and repaint."""
+        with self._lock:
+            self.input_text = ""
+            self.menu_lines = []
+            self.input_prefix = "> "
+            self.render()
 
     def reset_welcome(self, model: str, cwd: str) -> None:
         with self._lock:
@@ -690,6 +727,10 @@ class ThinkingSpinner:
         self._thread = threading.Thread(target=_loop, daemon=True)
         self._thread.start()
 
+    def render_summary(self, elapsed: float) -> str:
+        secs = max(1, int(round(elapsed)))
+        return f"{FG_CORAL}✻{RESET} {FG_GRAY}Thought for {secs}s{RESET}"
+
     def stop(self, print_summary: bool = False) -> float:
         import time
 
@@ -703,8 +744,7 @@ class ThinkingSpinner:
             self._thread.join(timeout=0.5)
             self._thread = None
         if self.enabled:
-            secs = max(1, int(round(elapsed)))
-            summary_line = f"{FG_CORAL}✻{RESET} {FG_GRAY}{self.verb} for {secs}s{RESET}"
+            summary_line = self.render_summary(elapsed)
             if SCREEN.active:
                 SCREEN.set_transient("")
                 if print_summary:
@@ -847,19 +887,11 @@ def read_prompt_box(
         ch = msvcrt.getwch()
 
         if ch == "\x03":
-            with SCREEN._lock:
-                SCREEN.input_text = ""
-                SCREEN.menu_lines = []
-                SCREEN.input_prefix = "> "
-                SCREEN.render()
+            SCREEN.clear_input()
             raise KeyboardInterrupt
 
         if ch == "\x04":
-            with SCREEN._lock:
-                SCREEN.input_text = ""
-                SCREEN.menu_lines = []
-                SCREEN.input_prefix = "> "
-                SCREEN.render()
+            SCREEN.clear_input()
             return None
 
         if ch in ("\r", "\n"):
@@ -872,10 +904,8 @@ def read_prompt_box(
                 continue
             if result.strip() and cmd_list and (not hist or hist[-1] != result):
                 hist.append(result)
-            with SCREEN._lock:
-                SCREEN.input_text = ""
-                SCREEN.menu_lines = []
-                SCREEN.input_prefix = "> "
+            buf.clear()
+            SCREEN.clear_input()
             return result
 
         if ch == "\t":
