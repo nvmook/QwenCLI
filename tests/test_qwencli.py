@@ -58,6 +58,7 @@ from qwencli.ui import (
     SPINNER_FRAMES,
     THINKING_VERBS,
     ThinkingSpinner,
+    _classify_win_key,
     classify_task_activity,
     clip_visible_lines,
     filter_commands,
@@ -376,6 +377,16 @@ class TestUI(unittest.TestCase):
         self.assertIn("● Привет!", scr.lines)
         self.assertIn("  Чем помочь?", scr.lines)
         self.assertIsNone(scr.streaming_line)
+
+    def test_win_key_classifier_shift_tab_vs_tab(self) -> None:
+        # VK_TAB (0x09) + SHIFT_PRESSED (0x0010) => shift_tab
+        self.assertEqual(_classify_win_key(0x09, 0x0010, "\t"), ("shift_tab", ""))
+        # VK_TAB (0x09) without Shift => tab
+        self.assertEqual(_classify_win_key(0x09, 0x0000, "\t"), ("tab", ""))
+        # Arrow keys & Cyrillic input
+        self.assertEqual(_classify_win_key(0x26, 0, ""), ("up", ""))
+        self.assertEqual(_classify_win_key(0x28, 0, ""), ("down", ""))
+        self.assertEqual(_classify_win_key(0x41, 0, "п"), ("char", "п"))
 
     def test_command_picker_filter_and_render(self) -> None:
         cmds = [

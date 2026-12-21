@@ -857,6 +857,125 @@ def print_ai_push(
     _emit(format_ai_push_message(files_changed, insertions, deletions, user_text))
 
 
+def _classify_win_key(
+    vk: int,
+    ctrl_state: int,
+    uchar: str,
+    repeat: int = 1,
+) -> tuple[str, str] | None:
+    """Classify a Win32 KEY_EVENT_RECORD into a high-level prompt action."""
+    shift_down = bool(ctrl_state & 0x0010)  # SHIFT_PRESSED
+    if uchar == "\x03":
+        return ("ctrl_c", "")
+    if uchar == "\x04":
+        return ("eof", "")
+    if vk == 0x09:  # VK_TAB
+        return ("shift_tab", "") if shift_down else ("tab", "")
+    if vk == 0x0D or uchar in ("\r", "\n"):  # VK_RETURN
+        return ("enter", "")
+    if vk == 0x08 or uchar == "\x08":  # VK_BACK
+        return ("backspace", "")
+    if vk == 0x26:  # VK_UP
+        return ("up", "")
+    if vk == 0x28:  # VK_DOWN
+        return ("down", "")
+    if vk == 0x1B or uchar == "\x1b":  # VK_ESCAPE
+        return ("esc", "")
+    if uchar and uchar.isprintable():
+        return ("char", uchar * max(1, repeat))
+    return None
+
+
+def _read_win_console_action(timeout_ms: int = 40) -> tuple[str, str] | None:
+    """Read the next key or resize event directly from Win32 ReadConsoleInputW.
+
+    Accurately detects Shift+Tab (`VK_TAB` + `SHIFT_PRESSED` OR VT `\\x1b[Z`),
+    arrow keys (`VK_UP`/`VK_DOWN` OR VT `\\x1b[A`/`\\x1b[B`), Cyrillic text, and resize.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class _UCHAR(ctypes.Union):
+        _fields_ = [("UnicodeChar", wintypes.WCHAR), ("AsciiChar", wintypes.CHAR)]
+
+    class KEY_EVENT_RECORD(ctypes.Structure):
+        _fields_ = [
+            ("bKeyDown", wintypes.BOOL),
+            ("wRepeatCount", wintypes.WORD),
+            ("wVirtualKeyCode", wintypes.WORD),
+            ("wVirtualScanCode", wintypes.WORD),
+            ("uChar", _UCHAR),
+            ("dwControlKeyState", wintypes.DWORD),
+        ]
+
+    class _EVENT(ctypes.Union):
+        _fields_ = [("KeyEvent", KEY_EVENT_RECORD), ("_pad", ctypes.c_byte * 16)]
+
+    class INPUT_RECORD(ctypes.Structure):
+        _fields_ = [("EventType", wintypes.WORD), ("Event", _EVENT)]
+
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    h_in = kernel32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+
+    wait_res = kernel32.WaitForSingleObject(h_in, timeout_ms)
+    if wait_res != 0:  # WAIT_OBJECT_0 == 0
+        return None
+
+    rec = INPUT_RECORD()
+    n_read = wintypes.DWORD(0)
+    if not kernel32.ReadConsoleInputW(h_in, ctypes.byref(rec), 1, ctypes.byref(n_read)) or n_read.value == 0:
+        return None
+
+    if rec.EventType == 0x0004:  # WINDOW_BUFFER_SIZE_EVENT
+        return ("resize", "")
+
+    if rec.EventType != 0x0001:  # KEY_EVENT
+        return None
+
+    kev = rec.Event.KeyEvent
+    if not kev.bKeyDown:
+        return None
+
+    action = _classify_win_key(
+        vk=int(kev.wVirtualKeyCode),
+        ctrl_state=int(kev.dwControlKeyState),
+        uchar=kev.uChar.UnicodeChar or "",
+        repeat=int(kev.wRepeatCount),
+    )
+    if action is None:
+        return None
+
+    # If Escape arrived, peek briefly (up to 12ms) in case Windows Terminal sent a VT sequence (\x1b[Z, \x1b[A, \x1b[B)
+    if action[0] == "esc":
+        seq = ""
+        while len(seq) < 4 and kernel32.WaitForSingleObject(h_in, 12) == 0:
+            peek_rec = INPUT_RECORD()
+            n_peek = wintypes.DWORD(0)
+            if not kernel32.PeekConsoleInputW(h_in, ctypes.byref(peek_rec), 1, ctypes.byref(n_peek)) or n_peek.value == 0:
+                break
+            if peek_rec.EventType != 0x0001:
+                kernel32.ReadConsoleInputW(h_in, ctypes.byref(peek_rec), 1, ctypes.byref(n_peek))
+                continue
+            pkev = peek_rec.Event.KeyEvent
+            kernel32.ReadConsoleInputW(h_in, ctypes.byref(peek_rec), 1, ctypes.byref(n_peek))
+            if not pkev.bKeyDown:
+                continue
+            ch = pkev.uChar.UnicodeChar or ""
+            if ch:
+                seq += ch
+                if seq in ("[Z", "[A", "[B", "[C", "[D"):
+                    break
+        if seq == "[Z":
+            return ("shift_tab", "")
+        if seq == "[A":
+            return ("up", "")
+        if seq == "[B":
+            return ("down", "")
+        return ("esc", "")
+
+    return action
+
+
 def read_prompt_box(
     mode: str,
     connected: bool,
@@ -882,9 +1001,6 @@ def read_prompt_box(
             return input()
         except (EOFError, KeyboardInterrupt):
             return None
-
-    import msvcrt
-    import time
 
     buf: list[str] = []
     hist = history if history is not None else []
@@ -925,25 +1041,31 @@ def read_prompt_box(
     _sync_screen()
 
     while True:
-        if not msvcrt.kbhit():
-            now_size = (term_width(), term_height())
-            if now_size != last_size:
-                last_size = now_size
-                _sync_screen()
-            time.sleep(0.04)
+        now_size = (term_width(), term_height())
+        if now_size != last_size:
+            last_size = now_size
+            _sync_screen()
+
+        evt = _read_win_console_action(timeout_ms=40)
+        if evt is None:
             continue
 
-        ch = msvcrt.getwch()
+        kind, payload = evt
 
-        if ch == "\x03":
+        if kind == "resize":
+            last_size = (term_width(), term_height())
+            _sync_screen()
+            continue
+
+        if kind == "ctrl_c":
             SCREEN.clear_input()
             raise KeyboardInterrupt
 
-        if ch == "\x04":
+        if kind == "eof":
             SCREEN.clear_input()
             return None
 
-        if ch in ("\r", "\n"):
+        if kind == "enter":
             matches = _current_matches()
             if matches and "".join(buf).strip() != matches[menu_idx][0]:
                 buf = list(matches[menu_idx][0])
@@ -957,7 +1079,12 @@ def read_prompt_box(
             SCREEN.clear_input()
             return result
 
-        if ch == "\t":
+        if kind == "shift_tab":
+            current_mode = on_cycle_mode()
+            _sync_screen()
+            continue
+
+        if kind == "tab":
             matches = _current_matches()
             if matches:
                 buf = list(matches[menu_idx][0] + " ")
@@ -965,7 +1092,7 @@ def read_prompt_box(
                 _sync_screen()
             continue
 
-        if ch == "\x08":
+        if kind == "backspace":
             if buf:
                 buf.pop()
                 menu_idx = 0
@@ -973,48 +1100,40 @@ def read_prompt_box(
                 _sync_screen()
             continue
 
-        if ch == "\x1b":
-            seq = ""
-            while msvcrt.kbhit():
-                seq += msvcrt.getwch()
-            if seq == "[Z":
-                current_mode = on_cycle_mode()
-                _sync_screen()
-            elif not seq and _current_matches():
+        if kind == "esc":
+            if _current_matches():
                 menu_dismissed = True
                 _sync_screen()
             continue
 
-        if ch in ("\x00", "\xe0"):
-            key = msvcrt.getwch()
+        if kind == "up":
             matches = _current_matches()
-            if key == "H":
-                if matches:
-                    menu_idx = (menu_idx - 1) % len(matches)
-                    _sync_screen()
-                elif hist and hist_idx > 0:
-                    hist_idx -= 1
-                    buf = list(hist[hist_idx])
-                    _sync_screen()
-            elif key == "P":
-                if matches:
-                    menu_idx = (menu_idx + 1) % len(matches)
-                    _sync_screen()
-                elif hist_idx < len(hist) - 1:
-                    hist_idx += 1
-                    buf = list(hist[hist_idx])
-                    _sync_screen()
-                else:
-                    hist_idx = len(hist)
-                    buf = []
-                    _sync_screen()
-            elif key == "\x0f":
-                current_mode = on_cycle_mode()
+            if matches:
+                menu_idx = (menu_idx - 1) % len(matches)
+                _sync_screen()
+            elif hist and hist_idx > 0:
+                hist_idx -= 1
+                buf = list(hist[hist_idx])
                 _sync_screen()
             continue
 
-        if ch.isprintable():
-            buf.append(ch)
+        if kind == "down":
+            matches = _current_matches()
+            if matches:
+                menu_idx = (menu_idx + 1) % len(matches)
+                _sync_screen()
+            elif hist_idx < len(hist) - 1:
+                hist_idx += 1
+                buf = list(hist[hist_idx])
+                _sync_screen()
+            else:
+                hist_idx = len(hist)
+                buf = []
+                _sync_screen()
+            continue
+
+        if kind == "char":
+            buf.extend(list(payload))
             menu_idx = 0
             menu_dismissed = False
             _sync_screen()
